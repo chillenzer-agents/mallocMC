@@ -24,7 +24,9 @@ repos:
     rev: v1.5.5
     hooks:
       - id: forbid-tabs
+        exclude: ^test/matrix/expectations\.tsv$
       - id: remove-tabs
+        exclude: ^test/matrix/expectations\.tsv$
       - id: forbid-crlf
       - id: remove-crlf
   - repo: meta

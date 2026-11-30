@@ -9,7 +9,9 @@ file(MAKE_DIRECTORY "${matrix_generated}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generate.py")
 
 execute_process(
-  COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/generate.py" --out "${matrix_generated}"
+  COMMAND
+    ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/generate.py" --out "${matrix_generated}" --expectations
+    "${CMAKE_CURRENT_SOURCE_DIR}/expectations.tsv"
   RESULT_VARIABLE matrix_generate_result
   OUTPUT_VARIABLE matrix_generate_output
   ERROR_VARIABLE matrix_generate_error
@@ -20,14 +22,6 @@ endif()
 message(STATUS "${matrix_generate_output}")
 
 include("${matrix_generated}/cells.cmake")
-
-# Pending cells are compiled by the driver, never built here: their outcome is
-# allowed to change when PR #2 lands.
-foreach(cell IN LISTS MATRIX_PENDING_CELLS)
-  if(cell IN_LIST MATRIX_COMPILE_CELLS)
-    message(FATAL_ERROR "policy matrix: pending cell '${cell}' must not be an expected-compile target")
-  endif()
-endforeach()
 
 # Build the combinations that are expected to compile as real executables.  A
 # valid combination that stops compiling therefore fails the build.
@@ -67,13 +61,33 @@ if(matrix_alpaka_definitions)
   endforeach()
 endif()
 
+set(
+  matrix_verify_args
+  --cxx "${CMAKE_CXX_COMPILER}"
+  ${matrix_include_args}
+  ${matrix_define_args}
+  --cells "${matrix_generated}/cells"
+  --cells-list "${matrix_generated}/cells.txt"
+  --expectations "${CMAKE_CURRENT_SOURCE_DIR}/expectations.tsv"
+  --objects "${CMAKE_CURRENT_BINARY_DIR}/objects"
+)
+
+# CI uses this target only: it never updates the table, so a mismatch is fatal.
 add_custom_target(
   policyMatrix
-  COMMAND
-    ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify.py" --cxx "${CMAKE_CXX_COMPILER}" ${matrix_include_args}
-    ${matrix_define_args} --cells "${matrix_generated}/cells" --manifest "${matrix_generated}/manifest.csv" --objects
-    "${CMAKE_CURRENT_BINARY_DIR}/objects" --only fail --only pending-on-pr2 --only pending-on-pr2-diagnostic
+  COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify.py" ${matrix_verify_args}
   DEPENDS ${matrix_compile_targets}
-  COMMENT "Checking expected policy-matrix compile outcomes"
+  COMMENT "Checking policy-matrix outcomes against expectations.tsv"
+  VERBATIM
+)
+
+# Manual helper for a behaviour-changing PR: rewrites expectations.tsv from the
+# current tree so the diff can be reviewed and committed.  verify.py refuses
+# --update under CI/ GitHub Actions, and policyMatrix never passes it.
+add_custom_target(
+  policyMatrixUpdate
+  COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify.py" ${matrix_verify_args} --update
+  COMMENT "Rewriting test/matrix/expectations.tsv from the current tree"
+  USES_TERMINAL
   VERBATIM
 )
