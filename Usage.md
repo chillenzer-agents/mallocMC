@@ -27,18 +27,27 @@ Currently, there are the following policy classes available:
 
 |Policy                 | Policy Classes (implementations) | description |
 |-------                |----------------------------------| ----------- |
-|**CreationPolicies**   | Scatter`<conf1,conf2>`           | A scattered allocation to tradeoff fragmentation for allocation time, as proposed in [ScatterAlloc](http://ieeexplore.ieee.org/xpl/articleDetails.jsp?arnumber=6339604). `conf1` configures the heap layout, `conf2` determines the hashing parameters. An optional third template parameter holds the alignment policy and is normally left at its default; `Allocator` fills it in. |
-|                       | FlatterScatter`<conf1,conf2,conf3>` | Another scattered allocation algorithm similar in spirit to `Scatter` but with a flatter hierarchy and stronger concurrency invariants. `conf1` configures the heap layout, `conf2` the hashing parameters and `conf3` the alignment policy (normally left at its default; `Allocator` fills it in). |
+|**CreationPolicies**   | Scatter`<conf1,conf2>`           | A scattered allocation to tradeoff fragmentation for allocation time, as proposed in [ScatterAlloc](http://ieeexplore.ieee.org/xpl/articleDetails.jsp?arnumber=6339604). `Scatter` takes exactly two template parameters: `conf1` configures the heap layout and `conf2` determines the hashing parameters. The alignment policy is not one of them; `Allocator` supplies it and injects it through `Scatter::AlignmentAwarePolicy`. |
+|                       | FlatterScatter`<conf1,conf2,conf3>` | Another scattered allocation algorithm similar in spirit to `Scatter` but with a flatter hierarchy and stronger concurrency invariants. `conf1` configures the heap layout and `conf2` the hashing parameters. The class does declare a third template parameter, but `Allocator` rebinds it through `FlatterScatter::AlignmentAwarePolicy`, so a value passed there is silently ignored; the effective alignment policy always comes from `Allocator`. |
 |                       | OldMalloc                        | Device-side malloc/new and free/delete syscalls as implemented on the given device. |
-|**DistributionPolicies** | XMallocSIMD`<conf>`            | SIMD optimization for warp-wide allocation on NVIDIA CUDA and AMD HIP accelerators, as proposed by [XMalloc](http://ieeexplore.ieee.org/xpl/articleDetails.jsp?arnumber=5577907). `conf` is used to determine the pagesize. Compatible with *Scatter* and *FlatterScatter* (their page sizes must match `conf`'s), but **not** with *OldMalloc*. |
+|                       | GallatinCuda`<bytes_per_segment,smallest_slice,largest_slice>` | CUDA-only prototype allocator built on the Gallatin library that manages its own device memory. Defaults are 16 MiB segments with 16 B smallest and 4096 B largest slices. Use it with `ReservePoolPolicies::Noop`. |
+|**DistributionPolicies** | XMallocSIMD`<conf>`            | SIMD optimization for warp-wide allocation on NVIDIA CUDA and AMD HIP accelerators, as proposed by [XMalloc](http://ieeexplore.ieee.org/xpl/articleDetails.jsp?arnumber=5577907). `conf` is used to determine the pagesize. Compatible with *Scatter* and *FlatterScatter* (their page sizes must match `conf`'s). On GPU backends it hands out interior sub-pointers, so it is **not** compatible with *OldMalloc* or *GallatinCuda*; on CPU backends coalescing is inactive, so the combination is harmless there. |
 |                       | Noop                             | no workload distribution at all |
 |**OOMPolicies**        | ReturnNull                       | pointers will be *nullptr*, if the request could not be fulfilled |
 |                       | BadAllocException                | throws a `std::bad_alloc` exception on accelerators that support exceptions. On NVIDIA CUDA and AMD HIP this policy cannot throw: it compiles to `assert(false)` and, in release builds (`NDEBUG`), the assertion is compiled out and it silently degrades to `ReturnNull`. See `include/mallocMC/oOMPolicies/BadAllocException.hpp`. |
 |**ReservePoolPolicies** | AlpakaBuf`<Acc>`                | Allocate a fixed-size buffer in an `alpaka`-provided container. |
 |                       | CudaSetLimits                    | call to `CudaSetLimits` to increase the available Heap (e.g. when using *OldMalloc*). NVIDIA CUDA only. |
-|                       | Noop                             | no pool at all; use this for policies that manage their own memory (e.g. *OldMalloc*) |
+|                       | Noop                             | no pool at all; use this for policies that manage their own memory (e.g. *OldMalloc*, *GallatinCuda*) |
 |**AlignmentPolicies**  | Shrink`<conf>`                   | shrinks the pool so that the starting pointer is well aligned, applies padding to requested memory chunks. `conf` is used to determine the alignment|
 |                       | Noop                             | no alignment at all |
+
+The policies are not freely interchangeable within a column. `Scatter` and
+`FlatterScatter` allocate from a caller-provided pool, so they must be paired
+with a pool-providing reserve policy such as `AlpakaBuf<Acc>` (the only one
+shipped); `Noop` and `CudaSetLimits` are for creation policies that manage
+their own memory (`OldMalloc`, `GallatinCuda`). `AlignmentPolicies::Noop`
+performs no alignment at all — it neither aligns the pool nor pads requests —
+so it provides no alignment guarantee, whereas `Shrink<>` does both.
 
 The user has to choose one of each policy that will form a useful allocator
 (see [here](Usage.md#step-2c-combine-policies)). The policies live in the
@@ -150,9 +159,11 @@ allocation:
 
 Because the chunk base is never handed out, `XMallocSIMD` requires a creation
 policy that can recover it from the interior pointer when freeing. `Scatter`
-and `FlatterScatter` can; `OldMalloc` cannot, because its `destroy` calls
-`::free` on the interior pointer itself (`OldMalloc.hpp:64-68`). Do not combine
-`OldMalloc` with `XMallocSIMD`.
+and `FlatterScatter` can. `OldMalloc` cannot: its `destroy` calls `::free` on
+the interior pointer itself (`OldMalloc.hpp:64-68`), and `GallatinCuda`'s
+`destroy` likewise hands the interior pointer straight to `heap->free`. On GPU
+backends, do not combine `OldMalloc` or `GallatinCuda` with `XMallocSIMD`. On
+CPU backends coalescing is inactive, so no interior pointers are produced.
 
 Step 3: instantiate allocator
 -----------------------------
