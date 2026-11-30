@@ -43,3 +43,22 @@ jobs:
           for example in examples/[^C]*/mallocMCExample*; do
             ./${example}
           done
+  policy-matrix:
+    # Compile every policy combination on a CPU.  The unit tests pin
+    # AccCpuSerial and never instantiate XMallocSIMD device code or the other
+    # policy axes, so this job catches combinations that no longer compile.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v4
+        with:
+          python-version: 3.x
+      - uses: actions/cache@v3
+        with:
+          path: "**/cpm_modules"
+          key: ${{ github.workflow }}-policy-matrix-cpm-modules-${{ hashFiles('**/CMakeLists.txt', '**/*.cmake') }}
+      - run: |
+          cmake -S. -Bbuild-matrix \
+          -Dalpaka_ACC_CPU_B_SEQ_T_SEQ_ENABLE:BOOL=ON \
+          -DmallocMC_BUILD_POLICY_MATRIX:BOOL=ON
+      - run: cmake --build build-matrix --target policyMatrix -j
