@@ -1,6 +1,15 @@
 Change Log / Release Log for mallocMC
 ================================================================
 
+Unreleased
+----------
+
+Changes
+
+- Reject unsupported policy combinations at compile time: `OldMalloc` with
+  `XMallocSIMD`, `GallatinCuda` with a non-Noop distribution or reserve pool,
+  and `BadAllocException` on CUDA/HIP.
+
 3.0.0
 -----
 
