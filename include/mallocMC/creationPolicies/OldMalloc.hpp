@@ -72,6 +72,14 @@ namespace mallocMC
                 return s != 0 && (p == nullptr);
             }
 
+            /**
+             * @brief OldMalloc does not use an externally provided memory pool.
+             *
+             * Allocations are served by the device runtime's `::malloc`/`::free`, so the buffer that a
+             * ReservePoolPolicy such as `AlpakaBuf` allocates here is never touched. This is a deliberate no-op kept
+             * for interface compatibility, not a missing implementation. Combining OldMalloc with a pool-allocating
+             * ReservePoolPolicy therefore wastes that memory until the allocator is destroyed.
+             */
             template<typename AlpakaAcc, typename AlpakaDevice, typename AlpakaQueue, typename T_DeviceAllocator>
             static void initHeap(
                 [[maybe_unused]] AlpakaDevice& dev,

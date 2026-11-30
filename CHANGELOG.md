@@ -1,6 +1,15 @@
 Change Log / Release Log for mallocMC
 ================================================================
 
+Unreleased
+----------
+
+Source compatibility
+
+- Alignment policies combined with `Scatter` or `FlatterScatter` and `XMallocSIMD`
+  must now provide a `constexpr applyPadding`; the effective padding granularity is
+  checked at compile time.
+
 3.0.0
 -----
 

@@ -132,7 +132,7 @@ namespace mallocMC
             }
 
             ALPAKA_FN_HOST_ACC
-            static auto applyPadding(uint32_t bytes) -> uint32_t
+            static constexpr auto applyPadding(uint32_t bytes) -> uint32_t
             {
                 constexpr uint32_t bitsToClear = dataAlignment - 1;
                 return (bytes + bitsToClear) & ~bitsToClear;

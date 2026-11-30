@@ -82,4 +82,46 @@ namespace mallocMC
     } // namespace ReservePoolPolicies
 } // namespace mallocMC
 
+#else // ALPAKA_ACC_GPU_CUDA_ENABLED
+
+namespace mallocMC
+{
+    namespace ReservePoolPolicies
+    {
+        namespace detail
+        {
+            /**
+             * @brief Helper that makes the static assertion below depend on a template parameter.
+             *
+             * A non-dependent `static_assert(false)` would already fire when this header is included, even in
+             * translation units that never mention `CudaSetLimits`. Making the condition dependent defers the
+             * diagnostic to the instantiation of the stub.
+             */
+            template<typename>
+            inline constexpr bool alwaysFalse = false;
+        } // namespace detail
+
+        /**
+         * @brief Stub for `CudaSetLimits` in non-CUDA builds.
+         *
+         * `CudaSetLimits` only makes sense for CUDA devices: it sizes the CUDA runtime's device-side `::malloc` heap.
+         * The real implementation is hidden behind `ALPAKA_ACC_GPU_CUDA_ENABLED`. Keeping the name available on the
+         * other backends lets policy type lists parse and reports the actual limitation instead of a misleading
+         * "`CudaSetLimits` is not a member of `mallocMC::ReservePoolPolicies`".
+         *
+         * Using this type (for example as a `ReservePoolPolicy`) instantiates it and triggers the `static_assert`.
+         */
+        template<typename T = void>
+        struct CudaSetLimitsRequiresCuda
+        {
+            static_assert(
+                detail::alwaysFalse<T>,
+                "ReservePoolPolicies::CudaSetLimits requires a CUDA build; use AlpakaBuf or Noop");
+        };
+
+        using CudaSetLimits = CudaSetLimitsRequiresCuda<>;
+
+    } // namespace ReservePoolPolicies
+} // namespace mallocMC
+
 #endif
