@@ -1,10 +1,11 @@
 """Controlled diagnostic ids for the policy matrix.
 
 An expected failure in ``expectations.tsv`` may only name one of these ids.
-Each id maps to one or more regexes.  Matching is done on output with the
-``path:line:col:`` prefix removed and quotes normalised, and the regexes anchor
-the identifier so a path such as ``.../CudaSetLimits.hpp`` or a mistyped token
-such as ``CudaSetLimitz`` cannot satisfy them.
+Matching is intentionally narrow: only ``error:`` lines count, the
+``path:line:col:`` prefix is stripped, quotes are normalised, and each message
+fragment must match *anchored* at the start of the diagnostic text.  A match in
+a ``note:``/``warning:`` line, across two lines, or in the middle of a longer
+identifier therefore does not satisfy an expectation.
 """
 from __future__ import annotations
 
@@ -13,66 +14,72 @@ import re
 COMPILE = "compile"
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-DIAGNOSTIC_PREFIX = re.compile(r"^.*?:[0-9]+:[0-9]+:\s*")
+ERROR_MARKER = re.compile(r"(?:fatal )?error:")
+NON_ERROR_KIND = re.compile(r"(?:^|:\s*)(?:note|warning):")
+INCLUDED = "In file included"
 QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
 
 DIAGNOSTICS = {
-    # reservePoolPolicies/CudaSetLimits.hpp is guarded by
-    # ALPAKA_ACC_GPU_CUDA_ENABLED, so the type does not exist off CUDA today.
     "cuda-set-limits-absent": [
         r"'CudaSetLimits' (?:is not a member|has not been declared)",
         r"no member named 'CudaSetLimits'",
         r"'CudaSetLimits' in namespace .* does not name a type",
     ],
-    # The non-CUDA stub introduced by the policy-diagnostics PR.
-    "cuda-set-limits-stub": [
-        r"static assertion failed: .*CudaSetLimits requires a CUDA build",
-    ],
-    # GallatinCuda::initHeap rejects every non-CUDA accelerator tag.
     "gallatin-cuda-only": [
         r"static assertion failed: The GallatinCuda creation policy is only available on CUDA",
     ],
-    # FlatterScatter's AccessBlock reads AlignmentPolicy::Properties; the Noop
-    # alignment policy does not provide it today.
     "flatterscatter-needs-properties": [
         r"no type named 'Properties' in",
         r"'Properties' is not a member",
         r"'Properties' is not a type",
     ],
-    # Added together with FlatterScatter + XMallocSIMD support.
-    "flatterscatter-pagesize-mismatch": [
-        r"static assertion failed: Pagesize must be the same when combining FlatterScatter and XMallocSIMD",
+    # Fixture-only: the Scatter+XMallocSIMD page-size constraint is present on
+    # this base and is exercised by fixtures/scatter-pagesize-mismatch.cpp.  It
+    # deliberately has no expectations.tsv row (it is not part of the grid).
+    "scatter-pagesize-mismatch": [
+        r"static assertion failed: Pagesize must be the same when combining Scatter and XMallocSIMD",
     ],
-    # OldMalloc cannot recover the base of XMallocSIMD's interior pointers.
-    "oldmalloc-xmallocsimd": [
-        r"static assertion failed: OldMalloc cannot map coalesced sub-pointers",
-    ],
+}
+
+# The fixture for each id contains this fragment in a note line and behind an
+# unrelated prefix on an error line.  The strict matcher must reject both; a
+# loose (whole-output or unanchored) matcher would accept them.
+SELF_CHECK_TRIGGERS = {
+    "cuda-set-limits-absent": "'CudaSetLimits' is not a member",
+    "gallatin-cuda-only": "static assertion failed: The GallatinCuda creation policy is only available on CUDA",
+    "flatterscatter-needs-properties": "no type named 'Properties' in",
+    "scatter-pagesize-mismatch": "static assertion failed: Pagesize must be the same when combining Scatter and XMallocSIMD",
 }
 
 DIAGNOSTIC_LABELS = {
     "cuda-set-limits-absent": "CudaSetLimits absent",
-    "cuda-set-limits-stub": "CudaSetLimits requires-CUDA assert",
     "gallatin-cuda-only": "Gallatin CUDA-only assert",
     "flatterscatter-needs-properties": "Alignment::Noop Properties error",
-    "flatterscatter-pagesize-mismatch": "page-size assert",
-    "oldmalloc-xmallocsimd": "OldMalloc/XMallocSIMD assert",
+    "scatter-pagesize-mismatch": "Scatter page-size assert",
 }
 
 
-def normalize_output(output: str) -> str:
-    """Strip paths and ANSI escapes and normalise quotes/whitespace for matching."""
-    lines = []
+def error_messages(output: str) -> list[str]:
+    """Return the anchored message text of each ``error:`` line."""
+    messages = []
     for line in output.splitlines():
         line = ANSI.sub("", line)
-        marker = re.search(r"(?:fatal )?error:", line)
-        if marker:
-            line = line[marker.start() :]
-        else:
-            line = DIAGNOSTIC_PREFIX.sub("", line, count=1)
-        lines.append(line.translate(QUOTES))
-    return re.sub(r"\s+", " ", "\n".join(lines))
+        if INCLUDED in line or NON_ERROR_KIND.search(line):
+            continue
+        marker = ERROR_MARKER.search(line)
+        if not marker:
+            continue
+        remainder = line[marker.end() :].strip().translate(QUOTES)
+        messages.append(re.sub(r"\s+", " ", remainder))
+    return messages
 
 
 def diagnostic_matches(output: str, keys: list[str]) -> list[str]:
-    text = normalize_output(output)
-    return [key for key in keys if key != COMPILE and any(re.search(p, text) for p in DIAGNOSTICS[key])]
+    messages = error_messages(output)
+    matches = []
+    for key in keys:
+        if key == COMPILE:
+            continue
+        if any(re.match(pattern, message) for message in messages for pattern in DIAGNOSTICS[key]):
+            matches.append(key)
+    return matches

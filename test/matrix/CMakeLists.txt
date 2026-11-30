@@ -125,12 +125,20 @@ add_custom_target(
   VERBATIM
 )
 
-# Manual helper for a behaviour-changing PR: rewrites expectations.tsv from the
-# current tree so the diff can be reviewed and committed.  verify.py refuses
-# --update under CI/ GitHub Actions, and policyMatrix never passes it.
+# Manual helpers for a behaviour-changing PR.  The preview target prints the
+# diff but writes nothing; the force target writes it.  verify.py refuses
+# --update under CI/GitHub Actions, and policyMatrix never passes it.
 add_custom_target(
   policyMatrixUpdate
   COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify.py" ${matrix_verify_args} --update
+  COMMENT "Previewing expectations.tsv changes from the current tree"
+  USES_TERMINAL
+  VERBATIM
+)
+
+add_custom_target(
+  policyMatrixUpdateForce
+  COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify.py" ${matrix_verify_args} --update --force
   COMMENT "Rewriting test/matrix/expectations.tsv from the current tree"
   USES_TERMINAL
   VERBATIM

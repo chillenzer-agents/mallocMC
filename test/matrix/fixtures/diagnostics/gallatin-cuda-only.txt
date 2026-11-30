@@ -1,0 +1,2 @@
+/tmp/matrix/GallatinCuda.Noop.ReturnNull.AlpakaBuf.Shrink.cpp:134:26: note: static assertion failed: The GallatinCuda creation policy is only available on CUDA architectures.
+/tmp/matrix/GallatinCuda.Noop.ReturnNull.AlpakaBuf.Shrink.cpp:135:40: error: unrelated prefix static assertion failed: The GallatinCuda creation policy is only available on CUDA architectures.

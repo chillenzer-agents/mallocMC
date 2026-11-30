@@ -1,0 +1,2 @@
+/tmp/matrix/Scatter.Noop.ReturnNull.CudaSetLimits.Shrink.cpp:33:40: note: 'CudaSetLimits' is not a member of 'mallocMC::ReservePoolPolicies'
+/tmp/matrix/Scatter.Noop.ReturnNull.CudaSetLimits.Shrink.cpp:34:45: error: unrelated prefix 'CudaSetLimits' is not a member of 'mallocMC::ReservePoolPolicies'

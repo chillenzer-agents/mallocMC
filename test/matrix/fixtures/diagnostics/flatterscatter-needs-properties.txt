@@ -1,0 +1,2 @@
+/tmp/matrix/FlatterScatter.Noop.ReturnNull.AlpakaBuf.Noop.cpp:108:15: note: no type named 'Properties' in 'class mallocMC::AlignmentPolicies::Noop'
+/tmp/matrix/FlatterScatter.Noop.ReturnNull.AlpakaBuf.Noop.cpp:109:30: error: unrelated prefix no type named 'Properties' in 'class mallocMC::AlignmentPolicies::Noop'

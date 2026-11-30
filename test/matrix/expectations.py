@@ -48,15 +48,21 @@ def read_expectations(path: str) -> dict[str, str]:
     return table
 
 
+def format_expectations(rows: dict[str, str]) -> str:
+    lines = [
+        "# Policy-matrix expectations: one row per cell, cell<TAB>outcome.",
+        "# outcome is `compile` or a controlled diagnostic id from diagnostics.py.",
+        "# No multi-outcome syntax, no wildcards. Every cell appears exactly once.",
+        "# A PR that changes a cell's outcome regenerates this table in the same PR;",
+        "# the diff is the review artefact.",
+    ]
+    lines += [f"{cell}\t{rows[cell]}" for cell in sorted(rows)]
+    return "\n".join(lines) + "\n"
+
+
 def write_expectations(path: str, rows: dict[str, str]) -> None:
     with open(path, "w", encoding="utf-8") as f:
-        f.write("# Policy-matrix expectations: one row per cell, cell<TAB>outcome.\n")
-        f.write("# outcome is `compile` or a controlled diagnostic id from diagnostics.py.\n")
-        f.write("# No multi-outcome syntax, no wildcards. Every cell appears exactly once.\n")
-        f.write("# A PR that changes a cell's outcome regenerates this table in the same PR;\n")
-        f.write("# the diff is the review artefact.\n")
-        for cell in sorted(rows):
-            f.write(f"{cell}\t{rows[cell]}\n")
+        f.write(format_expectations(rows))
 
 
 def check_coverage(table: dict[str, str], cells: list[str], path: str) -> None:
