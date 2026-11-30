@@ -21,10 +21,11 @@ endif()
 
 option(mallocMC_BUILD_TESTING "Turn on/off building the tests" OFF)
 option(mallocMC_BUILD_EXAMPLES "Turn on/off building the examples" OFF)
-if (mallocMC_BUILD_TESTING OR mallocMC_BUILD_EXAMPLES)
+option(mallocMC_BUILD_POLICY_MATRIX "Turn on/off the policy-combination compile matrix" OFF)
+if (mallocMC_BUILD_TESTING OR mallocMC_BUILD_EXAMPLES OR mallocMC_BUILD_POLICY_MATRIX)
   enable_testing()
 endif()
-if (mallocMC_BUILD_TESTING)
+if (mallocMC_BUILD_TESTING OR mallocMC_BUILD_POLICY_MATRIX)
   set(alpaka_ACC_CPU_B_SEQ_T_SEQ_ENABLE ON CACHE BOOL "" FORCE)
 endif()
 
@@ -100,6 +101,10 @@ endif()
 if(mallocMC_BUILD_EXAMPLES)
   include(${CMAKE_CURRENT_LIST_DIR}/cmake/tools.cmake)
   add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/examples ${CMAKE_BINARY_DIR}/examples)
+endif()
+
+if(mallocMC_BUILD_POLICY_MATRIX)
+  add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/test/matrix ${CMAKE_BINARY_DIR}/test/matrix)
 endif()
 
 # ---- Create an installable target ----

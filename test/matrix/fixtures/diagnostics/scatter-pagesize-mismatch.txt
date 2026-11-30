@@ -1,0 +1,2 @@
+/tmp/matrix/fixtures/scatter-pagesize-mismatch.cpp:1:1: note: static assertion failed: Pagesize must be the same when combining Scatter and XMallocSIMD
+/tmp/matrix/fixtures/scatter-pagesize-mismatch.cpp:2:1: error: unrelated prefix static assertion failed: Pagesize must be the same when combining Scatter and XMallocSIMD
