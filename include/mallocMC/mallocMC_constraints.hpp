@@ -29,8 +29,15 @@
 
 #pragma once
 
+#include "creationPolicies/GallatinCuda.hpp"
+#include "creationPolicies/OldMalloc.hpp"
 #include "creationPolicies/Scatter.hpp"
+#include "distributionPolicies/Noop.hpp"
 #include "distributionPolicies/XMallocSIMD.hpp"
+#include "oOMPolicies/BadAllocException.hpp"
+#include "reservePoolPolicies/Noop.hpp"
+
+#include <type_traits>
 
 namespace mallocMC
 {
@@ -72,7 +79,10 @@ namespace mallocMC
         typename T_GetHeapPolicy,
         typename T_AlignmentPolicy>
 
-    class PolicyConstraints : PolicyCheck2<T_CreationPolicy, T_DistributionPolicy>
+    class PolicyConstraints
+        : PolicyCheck2<T_CreationPolicy, T_DistributionPolicy>
+        , PolicyCheck3<T_CreationPolicy, T_DistributionPolicy, T_GetHeapPolicy>
+        , PolicyCheck4<T_CreationPolicy, T_DistributionPolicy, T_OOMPolicy, T_GetHeapPolicy>
     {
     };
 
@@ -86,6 +96,72 @@ namespace mallocMC
     class PolicyCheck2<typename CreationPolicies::Scatter<x, y>, typename DistributionPolicies::XMallocSIMD<z>>
     {
         static_assert(x::pagesize == z::pagesize, "Pagesize must be the same when combining Scatter and XMallocSIMD");
+    };
+
+    /** OldMalloc cannot free the interior pointers XMallocSIMD distributes
+     *
+     * XMallocSIMD::create returns warp_res[warpid] + myoffset, an interior
+     * pointer into a coalesced chunk with an offset of at least 16 bytes.
+     * DeviceAllocator::free forwards exactly that pointer to
+     * CreationPolicy::AlignmentAwarePolicy<Alignment>::destroy, and
+     * OldMalloc::destroy is an unconditional ::free(mem). OldMalloc cannot
+     * recover the chunk base, so every such free is invalid.
+     */
+    template<typename T_Config>
+    class PolicyCheck2<CreationPolicies::OldMalloc, DistributionPolicies::XMallocSIMD<T_Config>>
+    {
+        static_assert(
+            !std::is_same_v<T_Config, T_Config>,
+            "OldMalloc cannot map coalesced sub-pointers back to the chunk base: XMallocSIMD distributes interior "
+            "pointers, but OldMalloc::destroy unconditionally calls ::free on them. Use Scatter or FlatterScatter as "
+            "CreationPolicy with XMallocSIMD.");
+    };
+
+    /** GallatinCuda only supports Noop reserve pool and Noop distribution
+     *
+     * GallatinCuda performs its own pool management (the equivalent of
+     * cudaLimitMallocHeapSize) and implements its own distribution, so it does
+     * not compose with any other reserve pool or distribution policy. This
+     * specialization is only instantiated when GallatinCuda is actually
+     * selected, so it does not affect builds that do not use Gallatin.
+     */
+    template<
+        size_t T_BytesPerSegment,
+        size_t T_SmallestSlice,
+        size_t T_LargestSlice,
+        typename T_DistributionPolicy,
+        typename T_ReservePoolPolicy>
+    class PolicyCheck3<
+        CreationPolicies::GallatinCuda<T_BytesPerSegment, T_SmallestSlice, T_LargestSlice>,
+        T_DistributionPolicy,
+        T_ReservePoolPolicy>
+    {
+        static_assert(
+            std::is_same_v<T_DistributionPolicy, DistributionPolicies::Noop>,
+            "GallatinCuda does its own distribution and only supports DistributionPolicies::Noop; select Noop "
+            "instead of the configured distribution policy.");
+        static_assert(
+            std::is_same_v<T_ReservePoolPolicy, ReservePoolPolicies::Noop>,
+            "GallatinCuda manages its own pool and only supports ReservePoolPolicies::Noop; select Noop instead of "
+            "the configured reserve pool policy.");
+    };
+
+    /** BadAllocException cannot throw on CUDA/HIP
+     *
+     * Under ALPAKA_LANG_CUDA or ALPAKA_COMP_HIP, BadAllocException::handleOOM
+     * compiles to assert(false) and then falls through to return mem. With
+     * NDEBUG this silently degrades to ReturnNull without any diagnostic, so
+     * the policy is rejected on these backends.
+     */
+    template<typename T_CreationPolicy, typename T_DistributionPolicy, typename T_ReservePoolPolicy>
+    class PolicyCheck4<T_CreationPolicy, T_DistributionPolicy, OOMPolicies::BadAllocException, T_ReservePoolPolicy>
+    {
+#if ALPAKA_LANG_CUDA || ALPAKA_COMP_HIP
+        static_assert(
+            !std::is_same_v<T_CreationPolicy, T_CreationPolicy>,
+            "BadAllocException cannot throw on CUDA/HIP: handleOOM degrades to assert(false) under NDEBUG and then "
+            "returns the allocation without a diagnostic. Use OOMPolicies::ReturnNull on this backend.");
+#endif
     };
 
 } // namespace mallocMC
