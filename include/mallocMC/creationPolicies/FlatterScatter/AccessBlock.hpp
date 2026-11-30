@@ -105,6 +105,21 @@ namespace mallocMC::CreationPolicies::FlatterScatterAlloc
         static constexpr uint32_t const wasteFactor = T_HeapConfig::wastefactor;
         static constexpr bool const resetfreedpages = T_HeapConfig::resetfreedpages;
 
+        /**
+         * @brief Marker bit that turns a stored chunk size into a "continuation page" marker.
+         *
+         * A multi-page allocation is recorded by writing its requested size into `chunkSizes` for every page it
+         * occupies. The start page stores the plain size; every continuation page stores the size with this bit set.
+         * `destroy` uses this to reject page-aligned pointers that point into the middle of an allocation instead of
+         * accepting any page base (which would release live pages and corrupt unrelated metadata).
+         *
+         * The bit is safe to reserve because `FlatterScatter::Heap` already requires the access block size to be
+         * smaller than the maximum signed 32-bit value, so no legitimate chunk size (which is at most one access
+         * block) can have it set. Consequently the page table layout (and thus `numPages()`) stays unchanged.
+         */
+        static constexpr uint32_t const continuationPageFlag = 0x8000'0000U;
+        static_assert(blockSize < continuationPageFlag, "Access block size must fit into 31 bits.");
+
         using MyPageInterpretation = PageInterpretation<pageSize, T_AlignmentPolicy::Properties::dataAlignment>;
 
         // This class is supposed to be reinterpeted on a piece of raw memory and not instantiated directly. We set it
@@ -319,8 +334,21 @@ namespace mallocMC::CreationPolicies::FlatterScatterAlloc
             //
             // Allocations spanning more than one page cannot originate from XMallocSIMD. It bounds each lane's
             // request by pagesize / warpSize, which keeps the coalesced total strictly below one page for every
-            // supported warp size (including wave64), so for multi-page chunks we only accept the page-aligned base
-            // and fail safely otherwise.
+            // supported warp size (including wave64), so a coalesced sub-pointer never lives in a multi-page chunk.
+            //
+            // For a genuine multi-page chunk only its *first* page is a valid free target. `setChunkSizes` marks
+            // every continuation page by setting the continuation flag in its stored chunk size. Merely requiring
+            // the pointer to be page-aligned is not enough: the base of any interior page is page-aligned too and
+            // would release live pages, leak the first page and underflow an unrelated page's filling level. Reject
+            // any pointer that lands on a continuation page before touching any metadata.
+            if(isContinuationPage(chunkSize))
+            {
+                // Silently ignore the pointer: this matches how the rest of `destroy` treats invalid pointers in
+                // production, and it never frees anything. (Previously this case slipped through the page-aligned
+                // check below because the base of every interior page is page-aligned.)
+                return;
+            }
+
             void* chunk = pointer;
             if(chunkSize < pageSize)
             {
@@ -353,6 +381,31 @@ namespace mallocMC::CreationPolicies::FlatterScatterAlloc
             {
                 destroyChunk(acc, chunk, index, chunkSize);
             }
+        }
+
+    protected:
+        /**
+         * @brief Read the stored chunk size of a page. Intended for tests and diagnostics; not thread-safe.
+         *
+         * Continuation pages of multi-page allocations return their stored size with the continuation flag set.
+         *
+         * @param pageIndex Index of the page in the array of raw data pages.
+         * @return The value stored in the page table for this page.
+         */
+        ALPAKA_FN_INLINE ALPAKA_FN_ACC auto chunkSizeOfPage(uint32_t const pageIndex) const -> uint32_t
+        {
+            return pageTable.chunkSizes[pageIndex];
+        }
+
+        /**
+         * @brief Read the filling level of a page. Intended for tests and diagnostics; not thread-safe.
+         *
+         * @param pageIndex Index of the page in the array of raw data pages.
+         * @return The value stored in the page table for this page.
+         */
+        ALPAKA_FN_INLINE ALPAKA_FN_ACC auto fillingLevelOfPage(uint32_t const pageIndex) const -> uint32_t
+        {
+            return pageTable.fillingLevels[pageIndex];
         }
 
     private:
@@ -432,6 +485,29 @@ namespace mallocMC::CreationPolicies::FlatterScatterAlloc
         }
 
         /**
+         * @brief Tell whether a stored chunk size describes a continuation page of a multi-page allocation.
+         *
+         * @param storedChunkSize Value read from `pageTable.chunkSizes`.
+         * @return true if the page is not the first page of its allocation.
+         */
+        ALPAKA_FN_INLINE ALPAKA_FN_ACC constexpr static auto isContinuationPage(uint32_t const storedChunkSize) -> bool
+        {
+            return (storedChunkSize & continuationPageFlag) != 0U;
+        }
+
+        /**
+         * @brief Remove the continuation marker from a stored chunk size.
+         *
+         * @param storedChunkSize Value read from `pageTable.chunkSizes`.
+         * @return The plain chunk size as it was passed to create.
+         */
+        ALPAKA_FN_INLINE ALPAKA_FN_ACC constexpr static auto withoutContinuationFlag(uint32_t const storedChunkSize)
+            -> uint32_t
+        {
+            return storedChunkSize & ~continuationPageFlag;
+        }
+
+        /**
          * @brief Branch of getAvailableSlots for chunk sizes below the multi-page threshold. See there for details.
          *
          * @param chunkSize Would-be allocation size to test for.
@@ -447,8 +523,13 @@ namespace mallocMC::CreationPolicies::FlatterScatterAlloc
                 std::cbegin(pageTable.fillingLevels),
                 0U,
                 std::plus<uint32_t>{},
-                [this, &acc, chunkSize](auto const localChunkSize, auto const fillingLevel)
+                [this, &acc, chunkSize](auto const storedChunkSize, auto const fillingLevel)
                 {
+                    // Continuation pages of multi-page allocations carry the continuation flag. Mask it so that the
+                    // page is interpreted with its real chunk size instead of the reserved high-bit pattern. Such
+                    // pages have a chunk size >= pageSize and therefore contribute no chunked slots anyway, but the
+                    // masking keeps the size arithmetic well-defined.
+                    auto const localChunkSize = withoutContinuationFlag(storedChunkSize);
                     auto const numChunks
                         = MyPageInterpretation::numChunks(localChunkSize == 0 ? chunkSize : localChunkSize);
                     return ((this->isInAllowedRange(acc, localChunkSize, chunkSize) or localChunkSize == 0U)
@@ -616,7 +697,12 @@ namespace mallocMC::CreationPolicies::FlatterScatterAlloc
                 // was properly cleaned up. That is okay for us because we're handing out uninitialised memory anyways.
                 // But it is very important to record the correct chunk size here, so the destroy method later on knows
                 // how to handle this memory.
-                alpaka::atomicExch(acc, &pageTable.chunkSizes[firstIndex + numPagesAcquired], numBytes);
+                //
+                // The start page stores the plain chunk size. Continuation pages store it with the continuation flag
+                // set, which is what lets destroy() distinguish a legitimate first-page free from an interior-page
+                // free even though both pointers are page-aligned.
+                auto const marker = numPagesAcquired == 0U ? 0U : continuationPageFlag;
+                alpaka::atomicExch(acc, &pageTable.chunkSizes[firstIndex + numPagesAcquired], numBytes | marker);
             }
         }
 
@@ -947,7 +1033,11 @@ namespace mallocMC::CreationPolicies::FlatterScatterAlloc
                 {
                     MyPageInterpretation{pages[myIndex], T_AlignmentPolicy::Properties::dataAlignment}.cleanupFull();
                     alpaka::mem_fence(acc, alpaka::memory_scope::Device{});
-                    alpaka::atomicCas(acc, &pageTable.chunkSizes[myIndex], chunkSize, 0U);
+                    // We hold the exclusive lock on every page of this allocation (their filling level is pageSize),
+                    // so no other thread can be relying on the current chunk size. A conditional exchange would not
+                    // work here: continuation pages store the chunk size with the continuation flag set, so they
+                    // would never match the plain `chunkSize`. Clear unconditionally instead.
+                    alpaka::atomicExch(acc, &pageTable.chunkSizes[myIndex], 0U);
                 }
                 alpaka::atomicSub(acc, &pageTable.fillingLevels[myIndex], +pageSize);
             }

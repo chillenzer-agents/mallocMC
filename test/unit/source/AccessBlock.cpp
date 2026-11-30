@@ -54,6 +54,7 @@
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
+#include <vector>
 
 using mallocMC::span;
 
@@ -69,6 +70,10 @@ public:
     using mallocMC::CreationPolicies::FlatterScatterAlloc::AccessBlock<T_HeapConfig, T_AlignmentPolicy>::wasteFactor;
     using mallocMC::CreationPolicies::FlatterScatterAlloc::AccessBlock<T_HeapConfig, T_AlignmentPolicy>::
         resetfreedpages;
+    using mallocMC::CreationPolicies::FlatterScatterAlloc::AccessBlock<T_HeapConfig, T_AlignmentPolicy>::
+        chunkSizeOfPage;
+    using mallocMC::CreationPolicies::FlatterScatterAlloc::AccessBlock<T_HeapConfig, T_AlignmentPolicy>::
+        fillingLevelOfPage;
 };
 
 using mallocMC::CreationPolicies::FlatterScatterAlloc::BitMaskStorageType;
@@ -631,6 +636,109 @@ TEMPLATE_LIST_TEST_CASE("AccessBlock", "", AccessBlocks)
         accessBlock.destroy(accSerial, secondSubPointer);
         CHECK(accessBlock.getAvailableSlots(accSerial, totalSize) == initialSlots);
         CHECK(accessBlock.create(accSerial, totalSize) == base);
+    }
+
+    SECTION("rejects an interior page of a live multi-page allocation and keeps the metadata unchanged.")
+    {
+        // Regression for the multi-page free path. `destroy` used to accept *any* page-aligned pointer, so
+        // `destroy(base + pageSize)` on a live two-page allocation released the still-used second page and the page
+        // after it, underflowed the latter's filling level and leaked the first page. The fix marks continuation
+        // pages in the page table and rejects pointers that do not belong to the allocation's first page.
+        if(accessBlock.numPages() >= 2U)
+        {
+            constexpr uint32_t numPagesNeeded = 2U;
+            constexpr uint32_t continuationPageFlag = 0x8000'0000U;
+
+            auto const initialSlots = accessBlock.getAvailableSlots(accSerial, numPagesNeeded * pageSize);
+            auto* const base = static_cast<char*>(accessBlock.create(accSerial, numPagesNeeded * pageSize));
+            REQUIRE(base != nullptr);
+            auto const firstPage = static_cast<uint32_t>(accessBlock.pageIndex(base));
+            REQUIRE(firstPage + numPagesNeeded <= accessBlock.numPages());
+
+            // Expected metadata after creation: the start page stores the plain allocation size, the continuation
+            // page stores the same size with the continuation marker set, and both pages are locked at `pageSize`.
+            std::vector<uint32_t> chunkSizesBefore(accessBlock.numPages());
+            std::vector<uint32_t> fillingLevelsBefore(accessBlock.numPages());
+            for(uint32_t i = 0U; i < accessBlock.numPages(); ++i)
+            {
+                chunkSizesBefore[i] = accessBlock.chunkSizeOfPage(i);
+                fillingLevelsBefore[i] = accessBlock.fillingLevelOfPage(i);
+            }
+            CHECK(chunkSizesBefore[firstPage] == numPagesNeeded * pageSize);
+            CHECK(chunkSizesBefore[firstPage + 1U] == (numPagesNeeded * pageSize | continuationPageFlag));
+            CHECK(fillingLevelsBefore[firstPage] == pageSize);
+            CHECK(fillingLevelsBefore[firstPage + 1U] == pageSize);
+
+            // Only trigger the invalid free when the allocation is not flush against the end of the access block.
+            // The old implementation releases a full page window starting at the interior page and would run out of
+            // bounds otherwise. This keeps the regression reproducible (as a failed assertion) even on the old code.
+            if(firstPage + numPagesNeeded < accessBlock.numPages())
+            {
+                // The invalid free of the page-aligned start of the second page must be ignored.
+                accessBlock.destroy(accSerial, base + pageSize);
+
+                CHECK(accessBlock.isValid(accSerial, base));
+                for(uint32_t i = 0U; i < accessBlock.numPages(); ++i)
+                {
+                    CHECK(accessBlock.chunkSizeOfPage(i) == chunkSizesBefore[i]);
+                    CHECK(accessBlock.fillingLevelOfPage(i) == fillingLevelsBefore[i]);
+                }
+            }
+
+            // The allocation is still fully usable and the legitimate free of its first page restores the block.
+            CHECK(accessBlock.getAvailableSlots(accSerial, numPagesNeeded * pageSize) == initialSlots - 1U);
+            accessBlock.destroy(accSerial, base);
+            CHECK(not accessBlock.isValid(accSerial, base));
+            CHECK(accessBlock.getAvailableSlots(accSerial, numPagesNeeded * pageSize) == initialSlots);
+        }
+    }
+
+    SECTION("clears the continuation marker when releasing a multi-page allocation without resetting pages.")
+    {
+        // `resetfreedpages == false` only keeps the bit field of a released *chunked* page. Multi-page pages are
+        // always cleaned up when released (see destroyOverMultiplePages), so a continuation marker must never
+        // survive its allocation. Otherwise a page reused later could be mistaken for the continuation of a
+        // different allocation (leaking it or, worse, freeing the wrong span). This is A1's own invariant and is
+        // independent of the stale-free hardening that is deliberately not provided.
+        if(accessBlock.numPages() >= 2U)
+        {
+            constexpr uint32_t numPagesNeeded = 2U;
+            constexpr uint32_t continuationPageFlag = 0x8000'0000U;
+            using UnresettingAccessBlock
+                = TestableAccessBlock<HeapConfig<blockSize, pageSize, 1U, /*resetfreedpages=*/false>, AlignmentPolicy>;
+            static_assert(not UnresettingAccessBlock::resetfreedpages);
+            auto& unresettingAccessBlock = *reinterpret_cast<UnresettingAccessBlock*>(&accessBlock);
+
+            auto* const base = static_cast<char*>(unresettingAccessBlock.create(accSerial, numPagesNeeded * pageSize));
+            REQUIRE(base != nullptr);
+            auto const firstPage = static_cast<uint32_t>(unresettingAccessBlock.pageIndex(base));
+            REQUIRE(firstPage + numPagesNeeded <= unresettingAccessBlock.numPages());
+            REQUIRE(
+                unresettingAccessBlock.chunkSizeOfPage(firstPage + 1U)
+                == (numPagesNeeded * pageSize | continuationPageFlag));
+
+            unresettingAccessBlock.destroy(accSerial, base);
+
+            // Expected: every page of the allocation, including the flagged continuation page, is fully released.
+            for(uint32_t i = firstPage; i < firstPage + numPagesNeeded; ++i)
+            {
+                CHECK(unresettingAccessBlock.chunkSizeOfPage(i) == 0U);
+                CHECK(unresettingAccessBlock.fillingLevelOfPage(i) == 0U);
+            }
+
+            // A fresh allocation may reuse those pages and installs its own marker; no stale marker interferes.
+            auto* const reused
+                = static_cast<char*>(unresettingAccessBlock.create(accSerial, numPagesNeeded * pageSize));
+            REQUIRE(reused != nullptr);
+            auto const reusedFirstPage = static_cast<uint32_t>(unresettingAccessBlock.pageIndex(reused));
+            REQUIRE(reusedFirstPage + numPagesNeeded <= unresettingAccessBlock.numPages());
+            CHECK(unresettingAccessBlock.chunkSizeOfPage(reusedFirstPage) == numPagesNeeded * pageSize);
+            CHECK(
+                unresettingAccessBlock.chunkSizeOfPage(reusedFirstPage + 1U)
+                == (numPagesNeeded * pageSize | continuationPageFlag));
+
+            unresettingAccessBlock.destroy(accSerial, reused);
+        }
     }
 }
 
