@@ -66,9 +66,11 @@ namespace mallocMC
     // Scatter and FlatterScatter derive that base from the padded request size, so every value returned by
     // AlignmentPolicy::applyPadding must be a multiple of 4. We test the function that actually pads, not a parallel
     // property: Shrink's effective alignment can be overridden with -DMALLOCMC_AP_SHRINK_DATAALIGNMENT (which does not
-    // change Properties::dataAlignment), so only applyPadding can decide whether the store is safe. For a policy that
-    // rounds up to a power-of-two alignment, testing the four residue classes 0..3 is exact: any request is rounded to
-    // a multiple of 4 iff those four results are multiples of 4.
+    // change Properties::dataAlignment), so only applyPadding can decide whether the store is safe. The residue test
+    // is sufficient for a policy that rounds requests up to a power-of-two alignment (the in-tree Shrink): every
+    // request then lands on a multiple of 4 iff residues 0..3 do. It is not a general proof: a policy that returns,
+    // say, 5 for n=5 would pass, and alignPool is not inspected here. Extend this trait if a policy decouples padding
+    // from rounding. External policies in this combination must also provide a constexpr applyPadding.
     namespace CreationPolicies
     {
         template<typename, typename, typename>
@@ -140,8 +142,9 @@ namespace mallocMC
         static_assert(
             detail::xmallocSIMDChunkBaseIsAligned<T_CreationPolicy, T_DistributionPolicy, T_AlignmentPolicy>(),
             "XMallocSIMD writes a 4-byte participant counter at the chunk base, but the selected alignment policy "
-            "does not guarantee 4-byte padding granularity. An unaligned chunk base makes that device store "
-            "undefined behaviour. Use AlignmentPolicies::Shrink with XMallocSIMD.");
+            "does not guarantee 4-byte padding granularity; the chunk base would not be 4-byte aligned and that "
+            "device store is undefined behaviour. Use an alignment policy that pads to at least 4 bytes "
+            "(AlignmentPolicies::Shrink does when its effective dataAlignment is at least 4).");
         // --- end PR #9 constraint ---
     };
 
