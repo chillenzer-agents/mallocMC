@@ -34,10 +34,6 @@
 
 #include <cstdint>
 
-#ifndef NDEBUG
-#    include <cstdio>
-#endif
-
 namespace mallocMC
 {
     namespace CreationPolicies
@@ -92,16 +88,6 @@ namespace mallocMC
                 [[maybe_unused]] void* pool,
                 [[maybe_unused]] size_t memsize)
             {
-#ifndef NDEBUG
-                if(pool != nullptr && memsize != 0)
-                {
-                    std::fprintf(
-                        stderr,
-                        "mallocMC: CreationPolicies::OldMalloc ignores the %zu-byte pool supplied by the "
-                        "ReservePoolPolicy; device allocations use the runtime heap via ::malloc.\n",
-                        memsize);
-                }
-#endif
             }
 
             static auto classname() -> std::string
