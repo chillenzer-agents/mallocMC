@@ -4,8 +4,30 @@ cmake_minimum_required(VERSION 3.14...3.22)
 # opt-in, so turning one on here does not affect a normal build.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
+# The checked-in table and the generated cells assume AccCpuSerial.  Refuse
+# other backends instead of letting them fail en masse with misleading
+# diagnostics.
+if(
+  alpaka_ACC_GPU_CUDA_ENABLE
+  OR alpaka_ACC_GPU_HIP_ENABLE
+  OR alpaka_ACC_CPU_B_OMP2_T_SEQ_ENABLE
+  OR alpaka_ACC_CPU_B_SEQ_T_OMP2_ENABLE
+  OR alpaka_ACC_CPU_B_SEQ_T_THREADS_ENABLE
+  OR alpaka_ACC_CPU_B_TBB_T_SEQ_ENABLE
+  OR alpaka_ACC_SYCL_ENABLE
+)
+  message(
+    FATAL_ERROR
+      "mallocMC_BUILD_POLICY_MATRIX is CPU-serial only: the generated cells and expectations.tsv assume "
+      "alpaka::AccCpuSerial. Disable the other alpaka backends for this build, or extend the generator/table "
+      "for the backend and remove this guard."
+  )
+endif()
+
 set(matrix_generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${matrix_generated}")
+# Load-bearing: if a table edit does not trigger a reconfigure, a stale
+# cells.cmake can list a changed cell as compile-only and silently skip it.
 set_property(
   DIRECTORY
   APPEND
@@ -69,11 +91,25 @@ if(matrix_alpaka_definitions)
   endforeach()
 endif()
 
+# Keep the shelled-out check cells in step with the executable targets.  Plain
+# options only; generator expressions are resolved by the executable targets.
+get_target_property(matrix_alpaka_options alpaka::alpaka INTERFACE_COMPILE_OPTIONS)
+set(matrix_flag_args)
+if(matrix_alpaka_options)
+  foreach(option IN LISTS matrix_alpaka_options)
+    if(NOT option MATCHES "\\$<")
+      string(REPLACE "SHELL:" "" option "${option}")
+      list(APPEND matrix_flag_args --flag "${option}")
+    endif()
+  endforeach()
+endif()
+
 set(
   matrix_verify_args
   --cxx "${CMAKE_CXX_COMPILER}"
   ${matrix_include_args}
   ${matrix_define_args}
+  ${matrix_flag_args}
   --cells "${matrix_generated}/cells"
   --cells-list "${matrix_generated}/cells.txt"
   --expectations "${CMAKE_CURRENT_SOURCE_DIR}/expectations.tsv"

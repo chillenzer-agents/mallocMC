@@ -95,14 +95,15 @@ namespace
 
     // A non-template function is compiled unconditionally.  Constructing the
     // allocator here instantiates the constructor and the creation policy's
-    // initHeap(), and the handle makes sure the allocator handle type is
-    // complete -- exactly the parts that the policy combinations touch.
-    void instantiate(alpaka::Dev<Acc> const& dev, alpaka::Queue<Acc, alpaka::Blocking>& queue)
+    // initHeap(); the handle malloc/free calls below instantiate the dependent
+    // DistributionPolicy::collect/distribute and AlignmentAwarePolicy::create/
+    // destroy paths as well.
+    void instantiate(Acc const& acc, alpaka::Dev<Acc> const& dev, alpaka::Queue<Acc, alpaka::Blocking>& queue)
     {
         Allocator allocator{dev, queue, std::size_t{256} * 1024 * 1024};
         auto handle = allocator.getAllocatorHandle();
         (void) handle;
-    }
+@DEVICE_PATH@    }
 } // namespace
 
 int main()
@@ -115,8 +116,34 @@ int main()
 }
 """
 
+# Instantiating DeviceAllocator::malloc/free is what actually compiles the
+# distribution axis (collect/distribute) and the creation policy's device path.
+DEVICE_PATH = """\
+        auto* pointer = handle.malloc<Acc>(acc, std::size_t{1});
+        handle.free<Acc>(acc, pointer);
+"""
 
-def render(cell: str, creation: str, distribution: str, oom: str, pool: str, alignment: str) -> str:
+# GallatinCuda's device path is CUDA-only: its fake fallback malloc/free would
+# add an unrelated static_assert and would prevent the CPU cell from reaching
+# (and the negative test from relaxing) the initHeap guard.  Exempt it and
+# document the reduced coverage in README.md.
+GALLATIN_DEVICE_PATH = """\
+        // GallatinCuda is CUDA-only; exercise its initHeap guard instead of
+        // instantiating the unavailable device path.
+        (void) acc;
+        (void) handle;
+"""
+
+
+def render(
+    cell: str,
+    creation: str,
+    distribution: str,
+    oom: str,
+    pool: str,
+    alignment: str,
+    device_path: str,
+) -> str:
     text = HEADER
     for key, value in (
         ("@CELL@", cell),
@@ -125,6 +152,7 @@ def render(cell: str, creation: str, distribution: str, oom: str, pool: str, ali
         ("@OOM@", oom),
         ("@POOL@", pool),
         ("@ALIGNMENT@", alignment),
+        ("@DEVICE_PATH@", device_path),
     ):
         text = text.replace(key, value)
     return text
@@ -166,8 +194,19 @@ def main() -> int:
         cell = f"{creation_name}.{distribution_name}.{oom_name}.{pool_name}.{alignment_name}"
         if cell in cells:
             raise SystemExit(f"duplicate cell generated: {cell}")
+        device_path = GALLATIN_DEVICE_PATH if creation_name == "GallatinCuda" else DEVICE_PATH
         with open(os.path.join(cells_dir, cell + ".cpp"), "w", encoding="utf-8") as f:
-            f.write(render(cell, creation_type, distribution_type, oom_type, pool_type, alignment_type))
+            f.write(
+                render(
+                    cell,
+                    creation_type,
+                    distribution_type,
+                    oom_type,
+                    pool_type,
+                    alignment_type,
+                    device_path,
+                )
+            )
         cells.append(cell)
 
     for creation_name, creation_type in CREATIONS:
@@ -211,15 +250,18 @@ def main() -> int:
         for cell in cells:
             f.write(cell + "\n")
 
-    table = read_expectations(args.expectations) if args.expectations else {}
-    compile_cells = [cell for cell in cells if table.get(cell) == [COMPILE]]
+    try:
+        table = read_expectations(args.expectations) if args.expectations else {}
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    compile_cells = [cell for cell in cells if table.get(cell) == COMPILE]
     check_cells = [cell for cell in cells if cell not in compile_cells]
     missing = [cell for cell in cells if cell not in table]
 
     # Compile-only cells become real targets (a rejection breaks the build).
-    # Everything else is compiled by verify.py, which allows the explicitly
-    # listed alternative outcomes (for example compile|pagesize while a
-    # behaviour PR is open).
+    # Everything else is compiled by verify.py and must match its single
+    # expected outcome exactly.
     with open(os.path.join(args.out, "cells.cmake"), "w", encoding="utf-8") as f:
         write_cmake_list(f, "MATRIX_COMPILE_CELLS", compile_cells)
         write_cmake_list(f, "MATRIX_CHECK_CELLS", check_cells)
