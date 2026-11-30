@@ -21,6 +21,14 @@ message(STATUS "${matrix_generate_output}")
 
 include("${matrix_generated}/cells.cmake")
 
+# Pending cells are compiled by the driver, never built here: their outcome is
+# allowed to change when PR #2 lands.
+foreach(cell IN LISTS MATRIX_PENDING_CELLS)
+  if(cell IN_LIST MATRIX_COMPILE_CELLS)
+    message(FATAL_ERROR "policy matrix: pending cell '${cell}' must not be an expected-compile target")
+  endif()
+endforeach()
+
 # Build the combinations that are expected to compile as real executables.  A
 # valid combination that stops compiling therefore fails the build.
 set(matrix_compile_targets)
@@ -64,8 +72,8 @@ add_custom_target(
   COMMAND
     ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/verify.py" --cxx "${CMAKE_CXX_COMPILER}" ${matrix_include_args}
     ${matrix_define_args} --cells "${matrix_generated}/cells" --manifest "${matrix_generated}/manifest.csv" --objects
-    "${CMAKE_CURRENT_BINARY_DIR}/objects" --only fail
+    "${CMAKE_CURRENT_BINARY_DIR}/objects" --only fail --only pending-on-pr2 --only pending-on-pr2-diagnostic
   DEPENDS ${matrix_compile_targets}
-  COMMENT "Checking expected policy-matrix compile failures"
+  COMMENT "Checking expected policy-matrix compile outcomes"
   VERBATIM
 )

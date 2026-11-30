@@ -56,12 +56,34 @@ ALIGNMENTS = [
     ("Noop", "mallocMC::AlignmentPolicies::Noop"),
 ]
 
-# NOTE: naive FlatterScatter<> + XMallocSIMD<> (Shrink alignment) compiles on
-# this base (dev) even though the 128 KiB FlatterScatter page size differs from
-# XMallocSIMD's 4096 B.  That is one of the silent defects the audit found; a
-# compile matrix cannot catch it until the library grows the page-size
-# constraint.  Once that constraint lands this expectation must become "fail"
-# with the page-size diagnostic.
+# PENDING-ON-PR2 (base-dependency guard).
+#
+# PR #2 (feature/flatterscatter-xmalloc) adds a page-size static_assert for
+# FlatterScatter<> + XMallocSIMD<>.  Before it lands these cells compile even
+# though the page sizes differ; afterwards they fail with the page-size assert.
+# These four cells are therefore allowed to take exactly one of those two
+# outcomes today.  When PR #2 is merged, flipping the two pending returns below
+# to `return "fail", "<key>"` is a two-line change; the categories can then be
+# deleted.
+PENDING_ON_PR2 = {
+    "FlatterScatter.XMallocSIMD.ReturnNull.AlpakaBuf.Shrink",
+    "FlatterScatter.XMallocSIMD.ReturnNull.Noop.Shrink",
+    "FlatterScatter.XMallocSIMD.BadAllocException.AlpakaBuf.Shrink",
+    "FlatterScatter.XMallocSIMD.BadAllocException.Noop.Shrink",
+}
+
+# The same base dependency also changes *which* error four other cells report:
+# today Alignment::Noop is rejected first; once the Allocator base class carries
+# the page-size assert, that assert is reported first instead.  They must still
+# fail either way, so this category allows exactly those two diagnostics (never
+# a successful compile).
+PENDING_ON_PR2_DIAGNOSTIC = {
+    "FlatterScatter.XMallocSIMD.ReturnNull.AlpakaBuf.Noop",
+    "FlatterScatter.XMallocSIMD.ReturnNull.Noop.Noop",
+    "FlatterScatter.XMallocSIMD.BadAllocException.AlpakaBuf.Noop",
+    "FlatterScatter.XMallocSIMD.BadAllocException.Noop.Noop",
+}
+
 DIAGNOSTICS = {
     # reservePoolPolicies/CudaSetLimits.hpp is entirely guarded by
     # ALPAKA_ACC_GPU_CUDA_ENABLED, so the type does not exist off CUDA.
@@ -80,19 +102,35 @@ DIAGNOSTICS = {
         r"no type named .*Properties",
         r"Properties.*(?:is not a member|is not a type|not found|has not been declared)",
     ],
+    # Added by PR #2; these cells are pending until it lands.
+    "flatterscatter-pagesize": [
+        r"Pagesize must be the same when combining FlatterScatter and XMallocSIMD",
+    ],
+}
+
+DIAGNOSTIC_LABELS = {
+    "cuda-set-limits-absent": "CudaSetLimits absent",
+    "gallatin-cuda-only": "Gallatin CUDA-only assert",
+    "flatterscatter-needs-properties": "Alignment::Noop Properties error",
+    "flatterscatter-pagesize": "page-size assert",
 }
 
 
-def expectation(creation: str, pool: str, alignment: str, on_cuda: bool) -> tuple[str, str]:
+def expectation(cell: str, creation: str, pool: str, alignment: str, on_cuda: bool) -> tuple[str, str]:
     """Return ``(outcome, diagnostic-key)`` for one cell.
 
     Order matters: a Gallatin cell with CudaSetLimits already dies on the absent
-    type before its own static_assert is reached.
+    type before its own static_assert is reached, and the PR-#2 diagnostic cells
+    must be classified before the generic Alignment::Noop rule.
     """
     if not on_cuda and pool == "CudaSetLimits":
         return "fail", "cuda-set-limits-absent"
     if not on_cuda and creation == "GallatinCuda":
         return "fail", "gallatin-cuda-only"
+    if cell in PENDING_ON_PR2_DIAGNOSTIC:
+        return "pending-on-pr2-diagnostic", "flatterscatter-needs-properties,flatterscatter-pagesize"
+    if cell in PENDING_ON_PR2:
+        return "pending-on-pr2", "flatterscatter-pagesize"
     if creation.startswith("FlatterScatter") and alignment == "Noop":
         return "fail", "flatterscatter-needs-properties"
     return "compile", ""
@@ -198,7 +236,7 @@ def main() -> int:
         alignment_type,
     ):
         cell = f"{creation_name}.{distribution_name}.{oom_name}.{pool_name}.{alignment_name}"
-        outcome, diagnostic = expectation(creation_name, pool_name, alignment_name, args.on_cuda)
+        outcome, diagnostic = expectation(cell, creation_name, pool_name, alignment_name, args.on_cuda)
         with open(os.path.join(cells_dir, cell + ".cpp"), "w", encoding="utf-8") as f:
             f.write(render(cell, creation_type, distribution_type, oom_type, pool_type, alignment_type))
         rows.append(
@@ -251,6 +289,14 @@ def main() -> int:
                     alignment_type,
                 )
 
+    def check_pending(expected: str, names: set[str]) -> None:
+        actual = {row["cell"] for row in rows if row["expected"] == expected}
+        if actual != names:
+            raise SystemExit(f"{expected} must match exactly {sorted(names)}; generated {sorted(actual)}")
+
+    check_pending("pending-on-pr2", PENDING_ON_PR2)
+    check_pending("pending-on-pr2-diagnostic", PENDING_ON_PR2_DIAGNOSTIC)
+
     with open(os.path.join(args.out, "manifest.csv"), "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader()
@@ -259,18 +305,27 @@ def main() -> int:
     # CMake consumes these lists: expected compiles become real targets (so a
     # rejected valid combination breaks the build), expected failures are
     # checked by verify.py (so an accepted invalid combination breaks it too).
+    # Pending cells are compiled by verify.py, never as build targets, because
+    # their outcome is allowed to change when PR #2 lands.
+    cell_lists = (
+        ("MATRIX_COMPILE_CELLS", ("compile",)),
+        ("MATRIX_FAIL_CELLS", ("fail",)),
+        ("MATRIX_PENDING_CELLS", ("pending-on-pr2", "pending-on-pr2-diagnostic")),
+    )
     with open(os.path.join(args.out, "cells.cmake"), "w", encoding="utf-8") as f:
-        for variable, outcome in (("MATRIX_COMPILE_CELLS", "compile"), ("MATRIX_FAIL_CELLS", "fail")):
+        for variable, outcomes in cell_lists:
             f.write(f"set({variable}\n")
             for row in rows:
-                if row["expected"] == outcome:
+                if row["expected"] in outcomes:
                     f.write(f'  "{row["cell"]}"\n')
             f.write(")\n\n")
 
     compiles = sum(1 for row in rows if row["expected"] == "compile")
+    fails = sum(1 for row in rows if row["expected"] == "fail")
+    pending = len(rows) - compiles - fails
     print(
         f"generated {len(rows)} cells ({compiles} expected to compile, "
-        f"{len(rows) - compiles} expected to fail) in {cells_dir}"
+        f"{fails} expected to fail, {pending} pending on PR #2) in {cells_dir}"
     )
     return 0
 

@@ -3,9 +3,11 @@
 
 For an ``expected=compile`` cell the compiler must succeed.  For an
 ``expected=fail`` cell the compiler must fail *and* the diagnostic must match
-the recorded key (see ``DIAGNOSTICS`` in generate.py).  Anything else is a
-matrix failure, so a newly accepted invalid combination or a newly rejected
-valid one cannot slip through.
+the recorded key (see ``DIAGNOSTICS`` in generate.py).  ``pending-on-pr2`` cells
+may either compile or fail with the page-size assert; ``pending-on-pr2-diagnostic``
+cells must fail with one of their two recorded diagnostics (never compile).
+Anything else is a matrix failure, so a newly accepted invalid combination or a
+newly rejected valid one cannot slip through.
 """
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from generate import DIAGNOSTICS  # noqa: E402
+from generate import DIAGNOSTIC_LABELS, DIAGNOSTICS  # noqa: E402
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -30,6 +32,13 @@ def first_error(output: str) -> str:
             return ANSI.sub("", line).strip()
     lines = output.strip().splitlines()
     return ANSI.sub("", lines[0]).strip() if lines else "<no compiler output>"
+
+
+def diagnostic_match(output: str, keys: list[str]) -> str | None:
+    for key in keys:
+        if any(re.search(pattern, output) for pattern in DIAGNOSTICS[key]):
+            return key
+    return None
 
 
 def compile_cell(row: dict[str, str], args: argparse.Namespace) -> dict[str, object]:
@@ -46,21 +55,46 @@ def compile_cell(row: dict[str, str], args: argparse.Namespace) -> dict[str, obj
     expected = row["expected"]
 
     verdict = "pass"
+    observed = None
     detail = ""
     if expected == "compile":
         if result.returncode != 0:
             verdict = "unexpected-fail"
             detail = first_error(output)
-    else:
+        else:
+            observed = "compiled"
+    elif expected == "fail":
         key = row["diagnostic"]
         if result.returncode == 0:
             verdict = "unexpected-pass"
             detail = f"expected failure ({key}) but the cell compiled"
-        elif not any(re.search(pattern, output) for pattern in DIAGNOSTICS[key]):
-            verdict = "wrong-diagnostic"
-            detail = f"expected diagnostic {key!r}, got: {first_error(output)}"
+        else:
+            matched = diagnostic_match(output, [key])
+            if matched is None:
+                verdict = "wrong-diagnostic"
+                detail = f"expected diagnostic {key!r}, got: {first_error(output)}"
+            else:
+                observed = DIAGNOSTIC_LABELS[matched]
+    elif expected in ("pending-on-pr2", "pending-on-pr2-diagnostic"):
+        keys = row["diagnostic"].split(",")
+        if result.returncode == 0:
+            if expected == "pending-on-pr2":
+                observed = "compiled"
+            else:
+                verdict = "unexpected-pass"
+                detail = f"expected one of {keys!r} but the cell compiled"
+        else:
+            matched = diagnostic_match(output, keys)
+            if matched is None:
+                verdict = "wrong-diagnostic"
+                detail = f"expected one of {keys!r}, got: {first_error(output)}"
+            else:
+                observed = DIAGNOSTIC_LABELS[matched]
+    else:
+        verdict = "wrong-expectation"
+        detail = f"unknown expected category {expected!r}"
 
-    return {"row": row, "verdict": verdict, "detail": detail, "seconds": elapsed}
+    return {"row": row, "verdict": verdict, "observed": observed, "detail": detail, "seconds": elapsed}
 
 
 def main() -> int:
@@ -74,14 +108,22 @@ def main() -> int:
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--objects", required=True)
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
-    parser.add_argument("--only", choices=("all", "compile", "fail"), default="all")
+    parser.add_argument(
+        "--only",
+        action="append",
+        choices=("all", "compile", "fail", "pending-on-pr2", "pending-on-pr2-diagnostic"),
+        default=None,
+    )
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
     os.makedirs(args.objects, exist_ok=True)
     with open(args.manifest, newline="", encoding="utf-8") as f:
         all_rows = list(csv.DictReader(f))
-    rows = [row for row in all_rows if args.only == "all" or row["expected"] == args.only]
+    if not args.only or "all" in args.only:
+        rows = all_rows
+    else:
+        rows = [row for row in all_rows if row["expected"] in args.only]
 
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
@@ -90,25 +132,31 @@ def main() -> int:
 
     failures = [result for result in results if result["verdict"] != "pass"]
     total = len(all_rows)
-    expected_failures = sum(1 for row in all_rows if row["expected"] == "fail")
+    counts = {
+        category: sum(1 for row in all_rows if row["expected"] == category)
+        for category in ("compile", "fail", "pending-on-pr2", "pending-on-pr2-diagnostic")
+    }
+    pending = counts["pending-on-pr2"] + counts["pending-on-pr2-diagnostic"]
 
     for result in results:
+        row = result["row"]
+        if row["expected"].startswith("pending-on-pr2") and result["observed"] is not None:
+            print(f"{row['expected']} {row['cell']}: {result['observed']}")
         if result["verdict"] != "pass":
-            row = result["row"]
             print(
                 f"MATRIX FAIL [{result['verdict']}] {row['cell']} "
                 f"(expected={row['expected']}, diagnostic={row['diagnostic'] or '-'})"
             )
             print(f"    {result['detail']}")
         elif args.verbose:
-            row = result["row"]
             print(f"ok {row['cell']} ({row['expected']})")
 
+    checked = args.only if args.only else ["all"]
     print(
         f"policy matrix: {total} cells "
-        f"({total - expected_failures} expected to compile, {expected_failures} expected to fail), "
-        f"checked {len(rows)} ({args.only}), {len(failures)} mismatches, "
-        f"{elapsed:.1f} s with {max(1, args.jobs)} jobs"
+        f"({counts['compile']} expected to compile, {counts['fail']} expected to fail, "
+        f"{pending} pending on PR #2), checked {len(rows)} ({','.join(checked)}), "
+        f"{len(failures)} mismatches, {elapsed:.1f} s with {max(1, args.jobs)} jobs"
     )
     return 1 if failures else 0
 
