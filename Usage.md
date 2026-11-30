@@ -30,7 +30,7 @@ Currently, there are the following policy classes available:
 |**CreationPolicies**   | Scatter`<conf1,conf2>`           | A scattered allocation to tradeoff fragmentation for allocation time, as proposed in [ScatterAlloc](http://ieeexplore.ieee.org/xpl/articleDetails.jsp?arnumber=6339604). `conf1` configures the heap layout, `conf2` determines the hashing parameters. An optional third template parameter holds the alignment policy and is normally left at its default; `Allocator` fills it in. |
 |                       | FlatterScatter`<conf1,conf2,conf3>` | Another scattered allocation algorithm similar in spirit to `Scatter` but with a flatter hierarchy and stronger concurrency invariants. `conf1` configures the heap layout, `conf2` the hashing parameters and `conf3` the alignment policy (normally left at its default; `Allocator` fills it in). |
 |                       | OldMalloc                        | Device-side malloc/new and free/delete syscalls as implemented on the given device. |
-|**DistributionPolicies** | XMallocSIMD`<conf>`            | SIMD optimization for warp-wide allocation on NVIDIA CUDA and AMD HIP accelerators, as proposed by [XMalloc](http://ieeexplore.ieee.org/xpl/articleDetails.jsp?arnumber=5577907). `conf` is used to determine the pagesize. If used in combination with *Scatter* or *FlatterScatter*, the pagesizes must match. |
+|**DistributionPolicies** | XMallocSIMD`<conf>`            | SIMD optimization for warp-wide allocation on NVIDIA CUDA and AMD HIP accelerators, as proposed by [XMalloc](http://ieeexplore.ieee.org/xpl/articleDetails.jsp?arnumber=5577907). `conf` is used to determine the pagesize. Compatible with *Scatter* and *FlatterScatter* (their page sizes must match `conf`'s), but **not** with *OldMalloc*. |
 |                       | Noop                             | no workload distribution at all |
 |**OOMPolicies**        | ReturnNull                       | pointers will be *nullptr*, if the request could not be fulfilled |
 |                       | BadAllocException                | throws a `std::bad_alloc` exception on accelerators that support exceptions. On NVIDIA CUDA and AMD HIP this policy cannot throw: it compiles to `assert(false)` and, in release builds (`NDEBUG`), the assertion is compiled out and it silently degrades to `ReturnNull`. See `include/mallocMC/oOMPolicies/BadAllocException.hpp`. |
@@ -41,7 +41,7 @@ Currently, there are the following policy classes available:
 |                       | Noop                             | no alignment at all |
 
 The user has to choose one of each policy that will form a useful allocator
-(see [here](Usage.md#2c-combine-policies)). The policies live in the
+(see [here](Usage.md#step-2c-combine-policies)). The policies live in the
 namespaces `mallocMC::CreationPolicies`, `mallocMC::DistributionPolicies`,
 `mallocMC::OOMPolicies`, `mallocMC::ReservePoolPolicies` and
 `mallocMC::AlignmentPolicies` (note the plural).
@@ -123,6 +123,9 @@ using FlatterScatterAllocator = mallocMC::Allocator<
 >;
 ```
 
+`FlatterScatter` requires an alignment policy that provides
+`Properties::dataAlignment`; `Shrink<>` satisfies this.
+
 ### Coalescing with `XMallocSIMD`
 
 `XMallocSIMD` is the only distribution policy that changes the meaning of an
@@ -132,7 +135,8 @@ allocation:
   One lane allocates the summed size (plus a 16-byte header), and every
   participating lane receives a pointer *inside* that chunk. The chunk base
   itself is never handed out. Only requests smaller than `pagesize / warpSize`
-  participate in coalescing; larger requests are handled individually.
+  participate in coalescing; requests of that size or larger are handled
+  individually.
 - Freeing is all-or-nothing. Every participating lane must call `free` on the
   pointer its own `malloc` returned; the underlying chunk is released only when
   the last participant frees. If one participant never frees, the whole chunk
@@ -143,6 +147,12 @@ allocation:
 - Coalescing is implemented only in device code (`MALLOCMC_DEVICE_COMPILE`).
   On CPU accelerators it is disabled and every request is served individually;
   this is the expected degenerate case.
+
+Because the chunk base is never handed out, `XMallocSIMD` requires a creation
+policy that can recover it from the interior pointer when freeing. `Scatter`
+and `FlatterScatter` can; `OldMalloc` cannot, because its `destroy` calls
+`::free` on the interior pointer itself (`OldMalloc.hpp:64-68`). Do not combine
+`OldMalloc` with `XMallocSIMD`.
 
 Step 3: instantiate allocator
 -----------------------------
@@ -155,9 +165,9 @@ ScatterAllocator sa(dev, queue, 3U * 1024U * 1024U * 1024U); // heap size of 3Gi
 ```
 
 The allocator constructor takes `(dev, queue, heapSize)`. `heapSize` defaults
-to 8 MiB, which is far too small for the scatter-based creation policies (see
-the table below), so pass an explicit size. The allocator object offers the
-following methods
+to 8 MiB, which is far too small for `Scatter<>` and for `FlatterScatter<>`
+with its default 128 MiB access blocks (see the table below), so pass an
+explicit size. The allocator object offers the following methods
 
 | Name | description |
 |---------------------- |-------------------------|
@@ -180,11 +190,12 @@ zero access blocks). Request at least:
 |----------------------------------|--------------|-----|
 | `Scatter<>`                      | 2,153,906,176 B (≈2.006 GiB) | `Scatter::initDeviceFunction` computes `numblocks = memorysize / accessblocksize` and then divides by `numblocks`. With the shipped defaults (`accessblocksize = 2 GiB`, `pagesize = 4096 B`, `regionsize = 16`, `sizeof(PTE) = 12 B`) the smallest heap with `numblocks >= 1` is `32768 * (16 * (12 + 4096) + 4) B`. A 512 MiB heap yields `numblocks == 0`. |
 | `FlatterScatter<>`               | 134,217,728 B (128 MiB) | `Heap::numBlocks(heapSize)` is `heapSize / accessblocksize`; the default `accessblocksize` is 128 MiB, so a smaller heap holds zero access blocks. |
-| `OldMalloc`                      | 0 B (the creation policy ignores the pool) | `OldMalloc::initHeap` is empty; allocation uses the device `::malloc`. Pair it with `ReservePoolPolicies::Noop` (or `CudaSetLimits` on CUDA) so no unused buffer is reserved. |
+| `OldMalloc`                      | 0 B with `ReservePoolPolicies::Noop` | `OldMalloc::initHeap` is empty and `Noop` reserves nothing, so the constructor size is ignored; allocation uses the device `::malloc`. With `CudaSetLimits` the constructor argument instead becomes the CUDA `cudaLimitMallocHeapSize`, so pass the desired device malloc-heap size rather than 0. |
 
 The reserve-pool and alignment policies can shave a few bytes off the requested
 size (e.g. `Shrink` trims the pool for alignment), so add a small margin when
-you target a minimum. The numbers above are the exact creation-policy limits.
+you target a minimum. The numbers above are the exact creation-policy limits;
+`OldMalloc` with `CudaSetLimits` is the exception described in its row.
 
 Step 4: use dynamic memory allocation in a kernel
 -------------------------------------------------
