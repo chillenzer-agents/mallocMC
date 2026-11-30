@@ -37,6 +37,8 @@
 #include "oOMPolicies/BadAllocException.hpp"
 #include "reservePoolPolicies/Noop.hpp"
 
+#include <alpaka/alpaka.hpp>
+
 #include <type_traits>
 
 namespace mallocMC
@@ -68,11 +70,29 @@ namespace mallocMC
     {
     };
 
+    /** Accelerator-dependent policy checks (do always succeed by default)
+     *
+     * Specialisations for GPU accelerator tags reject combinations that are
+     * only invalid when compiled for that accelerator, leaving the same policy
+     * set usable for CPU accelerators.
+     */
+    template<
+        typename T_AccTag,
+        typename T_CreationPolicy,
+        typename T_DistributionPolicy,
+        typename T_OOMPolicy,
+        typename T_ReservePoolPolicy,
+        typename T_AlignmentPolicy>
+    class PolicyCheckAcc
+    {
+    };
+
     /** Enforces constraints on policies or combinations of polices
      *
      * Uses template specialization of PolicyChecker
      */
     template<
+        typename T_AccTag,
         typename T_CreationPolicy,
         typename T_DistributionPolicy,
         typename T_OOMPolicy,
@@ -83,8 +103,28 @@ namespace mallocMC
         : PolicyCheck2<T_CreationPolicy, T_DistributionPolicy>
         , PolicyCheck3<T_CreationPolicy, T_DistributionPolicy, T_GetHeapPolicy>
         , PolicyCheck4<T_CreationPolicy, T_DistributionPolicy, T_OOMPolicy, T_GetHeapPolicy>
+        , PolicyCheckAcc<
+              T_AccTag,
+              T_CreationPolicy,
+              T_DistributionPolicy,
+              T_OOMPolicy,
+              T_GetHeapPolicy,
+              T_AlignmentPolicy>
     {
     };
+
+    namespace detail
+    {
+        template<typename T>
+        struct IsXMallocSIMD : std::false_type
+        {
+        };
+
+        template<typename T_Config>
+        struct IsXMallocSIMD<DistributionPolicies::XMallocSIMD<T_Config>> : std::true_type
+        {
+        };
+    } // namespace detail
 
     /** Scatter and XMallocSIMD need the same pagesize!
      *
@@ -96,29 +136,6 @@ namespace mallocMC
     class PolicyCheck2<typename CreationPolicies::Scatter<x, y>, typename DistributionPolicies::XMallocSIMD<z>>
     {
         static_assert(x::pagesize == z::pagesize, "Pagesize must be the same when combining Scatter and XMallocSIMD");
-    };
-
-    /** OldMalloc cannot free the interior pointers XMallocSIMD distributes
-     *
-     * On CUDA/HIP device code XMallocSIMD::create returns
-     * warp_res[warpid] + myoffset, an interior pointer into a coalesced chunk
-     * with an offset of at least 16 bytes. DeviceAllocator::free forwards
-     * exactly that pointer to
-     * CreationPolicy::AlignmentAwarePolicy<Alignment>::destroy, and
-     * OldMalloc::destroy is an unconditional ::free(mem), which cannot recover
-     * the chunk base. Host builds do not coalesce and return the base pointer,
-     * but the combination is rejected unconditionally because the same
-     * allocator type may be compiled for a GPU backend.
-     */
-    template<typename T_Config>
-    class PolicyCheck2<CreationPolicies::OldMalloc, DistributionPolicies::XMallocSIMD<T_Config>>
-    {
-        static_assert(
-            !std::is_same_v<T_Config, T_Config>,
-            "XMallocSIMD distributes interior sub-pointers on CUDA/HIP device code, and OldMalloc::destroy cannot "
-            "recover the chunk base from them. The combination is rejected unconditionally because the same allocator "
-            "type may be compiled for a GPU backend, where the free would be invalid. "
-            "Use Scatter or FlatterScatter as CreationPolicy with XMallocSIMD.");
     };
 
     /** GallatinCuda only supports Noop reserve pool and Noop distribution
@@ -158,22 +175,70 @@ namespace mallocMC
 #endif
     };
 
-    /** BadAllocException cannot throw on CUDA/HIP
+    /** GPU-only rejections: OldMalloc × XMallocSIMD and BadAllocException
      *
-     * Under ALPAKA_LANG_CUDA or ALPAKA_COMP_HIP, BadAllocException::handleOOM
-     * compiles to assert(false) and then falls through to return mem. With
-     * NDEBUG this silently degrades to ReturnNull without any diagnostic, so
-     * the policy is rejected on these backends.
+     * On CUDA/HIP device code XMallocSIMD::create returns warp_res[warpid] +
+     * myoffset, an interior pointer into a coalesced chunk with an offset of at
+     * least 16 bytes. DeviceAllocator::free forwards exactly that pointer to
+     * CreationPolicy::AlignmentAwarePolicy<Alignment>::destroy, and
+     * OldMalloc::destroy is an unconditional ::free(mem), which cannot recover
+     * the chunk base. CPU accelerators do not coalesce and return the base
+     * pointer, so this rejection is restricted to GPU accelerator tags.
+     *
+     * BadAllocException::handleOOM compiles to assert(false) under
+     * ALPAKA_LANG_CUDA or ALPAKA_COMP_HIP and then returns nullptr. With NDEBUG
+     * this silently degrades to ReturnNull without a diagnostic. It remains
+     * valid for CPU accelerators even when the translation unit is compiled
+     * with CUDA/HIP.
      */
-    template<typename T_CreationPolicy, typename T_DistributionPolicy, typename T_ReservePoolPolicy>
-    class PolicyCheck4<T_CreationPolicy, T_DistributionPolicy, OOMPolicies::BadAllocException, T_ReservePoolPolicy>
+    template<
+        typename T_CreationPolicy,
+        typename T_DistributionPolicy,
+        typename T_OOMPolicy,
+        typename T_ReservePoolPolicy,
+        typename T_AlignmentPolicy>
+    class PolicyCheckAcc<
+        alpaka::TagGpuCudaRt,
+        T_CreationPolicy,
+        T_DistributionPolicy,
+        T_OOMPolicy,
+        T_ReservePoolPolicy,
+        T_AlignmentPolicy>
     {
-#if ALPAKA_LANG_CUDA || ALPAKA_COMP_HIP
         static_assert(
-            !std::is_same_v<T_CreationPolicy, T_CreationPolicy>,
+            !(std::is_same_v<T_CreationPolicy, CreationPolicies::OldMalloc>
+              && detail::IsXMallocSIMD<T_DistributionPolicy>::value),
+            "XMallocSIMD distributes interior sub-pointers on GPU device code, and OldMalloc::destroy cannot recover "
+            "the chunk base from them. Use Scatter as CreationPolicy with XMallocSIMD on GPU backends.");
+        static_assert(
+            !std::is_same_v<T_OOMPolicy, OOMPolicies::BadAllocException>,
             "BadAllocException cannot throw on CUDA/HIP: handleOOM degrades to assert(false) under NDEBUG and then "
-            "returns the allocation without a diagnostic. Use OOMPolicies::ReturnNull on this backend.");
-#endif
+            "returns null without a diagnostic. Use OOMPolicies::ReturnNull on this backend.");
+    };
+
+    template<
+        typename T_CreationPolicy,
+        typename T_DistributionPolicy,
+        typename T_OOMPolicy,
+        typename T_ReservePoolPolicy,
+        typename T_AlignmentPolicy>
+    class PolicyCheckAcc<
+        alpaka::TagGpuHipRt,
+        T_CreationPolicy,
+        T_DistributionPolicy,
+        T_OOMPolicy,
+        T_ReservePoolPolicy,
+        T_AlignmentPolicy>
+    {
+        static_assert(
+            !(std::is_same_v<T_CreationPolicy, CreationPolicies::OldMalloc>
+              && detail::IsXMallocSIMD<T_DistributionPolicy>::value),
+            "XMallocSIMD distributes interior sub-pointers on GPU device code, and OldMalloc::destroy cannot recover "
+            "the chunk base from them. Use Scatter as CreationPolicy with XMallocSIMD on GPU backends.");
+        static_assert(
+            !std::is_same_v<T_OOMPolicy, OOMPolicies::BadAllocException>,
+            "BadAllocException cannot throw on CUDA/HIP: handleOOM degrades to assert(false) under NDEBUG and then "
+            "returns null without a diagnostic. Use OOMPolicies::ReturnNull on this backend.");
     };
 
 } // namespace mallocMC
