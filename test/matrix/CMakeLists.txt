@@ -6,7 +6,15 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 set(matrix_generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${matrix_generated}")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generate.py")
+set_property(
+  DIRECTORY
+  APPEND
+  PROPERTY CMAKE_CONFIGURE_DEPENDS
+           "${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py"
+           "${CMAKE_CURRENT_SOURCE_DIR}/expectations.py"
+           "${CMAKE_CURRENT_SOURCE_DIR}/expectations.tsv"
+           "${CMAKE_CURRENT_SOURCE_DIR}/generate.py"
+)
 
 execute_process(
   COMMAND
