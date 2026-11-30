@@ -104,6 +104,7 @@ namespace mallocMC
         typename T_AlignmentPolicy>
     class Allocator
         : public PolicyConstraints<
+              T_AccTag,
               T_CreationPolicy,
               T_DistributionPolicy,
               T_OOMPolicy,

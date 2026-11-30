@@ -1,6 +1,18 @@
 Change Log / Release Log for mallocMC
 ================================================================
 
+Unreleased
+----------
+
+Breaking changes
+
+- Reject unsupported policy combinations at compile time. These combinations
+  previously compiled: `OldMalloc` with `XMallocSIMD` is now rejected for GPU
+  accelerators only, so it remains valid for CPU accelerators;
+  `BadAllocException` is rejected whenever the translation unit is compiled for
+  CUDA/HIP, regardless of the accelerator; `GallatinCuda` with a non-Noop
+  distribution or reserve pool is rejected.
+
 3.0.0
 -----
 
