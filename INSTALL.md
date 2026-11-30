@@ -23,14 +23,13 @@ This is an example how to compile `mallocMC` and test the example code snippets
  -  `git clone https://github.com/alpaka-group/mallocMC.git`
 3. **Build**
  - `cd build`
- - `cmake ../mallocMC -DCMAKE_INSTALL_PREFIX=$HOME/libs`
- - `make examples`
+ - `cmake ../mallocMC -DCMAKE_INSTALL_PREFIX=$HOME/libs -DmallocMC_BUILD_EXAMPLES=ON`
+ - `make mallocMCExamples` (shortcut for all examples; examples are off by default)
  - `make install` (optional)
 4. **Run the examples**
- - `./mallocMC_Example01`
- - `./mallocMC_Example02`
- - `./VerifyHeap`
-  - additional options: see `./VerifyHeap --help`
+ - `./examples/vectorAdd/mallocMCExampleVectorAdd`
+ - `./examples/getAvailableSlots/mallocMCExampleGetAvailableSlots`
+ - `./examples/native-cuda/mallocMCExampleNativeCuda` (NVIDIA CUDA builds only)
 
 
 Linking to your Project
