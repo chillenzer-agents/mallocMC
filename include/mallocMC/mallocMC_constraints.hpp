@@ -64,11 +64,11 @@ namespace mallocMC
     // --- PR #9: coalesced XMallocSIMD chunk headers require 4-byte-aligned chunk bases. ---
     // XMallocSIMD::distribute stores the participant counter with a bare `uint32_t` write at the chunk base.
     // Scatter and FlatterScatter derive that base from the padded request size, so every value returned by
-    // AlignmentPolicy::applyPadding must be a multiple of 4. Both in-tree policies implement applyPadding as either
-    // rounding up to Properties::dataAlignment (Shrink, whose own static_assert pins it to a power of two) or as the
-    // identity (Noop, dataAlignment == 1). Hence dataAlignment >= 4 is exactly the guarantee that every padded size is
-    // 4-byte aligned. We inspect dataAlignment rather than calling applyPadding because applyPadding is not
-    // constexpr; it is the granularity that applyPadding rounds to (see the comment in ScatterImpl::create).
+    // AlignmentPolicy::applyPadding must be a multiple of 4. We test the function that actually pads, not a parallel
+    // property: Shrink's effective alignment can be overridden with -DMALLOCMC_AP_SHRINK_DATAALIGNMENT (which does not
+    // change Properties::dataAlignment), so only applyPadding can decide whether the store is safe. For a policy that
+    // rounds up to a power-of-two alignment, testing the four residue classes 0..3 is exact: any request is rounded to
+    // a multiple of 4 iff those four results are multiples of 4.
     namespace CreationPolicies
     {
         template<typename, typename, typename>
@@ -113,7 +113,9 @@ namespace mallocMC
         {
             if constexpr(
                 IsScatterOrFlatterScatter<T_CreationPolicy>::value && IsXMallocSIMD<T_DistributionPolicy>::value)
-                return T_AlignmentPolicy::Properties::dataAlignment >= 4;
+                return T_AlignmentPolicy::applyPadding(0U) % 4U == 0U && T_AlignmentPolicy::applyPadding(1U) % 4U == 0U
+                       && T_AlignmentPolicy::applyPadding(2U) % 4U == 0U
+                       && T_AlignmentPolicy::applyPadding(3U) % 4U == 0U;
             else
                 return true;
         }

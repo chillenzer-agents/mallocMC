@@ -67,7 +67,7 @@ namespace mallocMC
             }
 
             ALPAKA_FN_HOST_ACC
-            static auto applyPadding(uint32_t bytes) -> uint32_t
+            static constexpr auto applyPadding(uint32_t bytes) -> uint32_t
             {
                 return bytes;
             }
