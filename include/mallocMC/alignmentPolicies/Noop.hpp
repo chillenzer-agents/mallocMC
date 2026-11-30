@@ -31,6 +31,7 @@
 
 #include <alpaka/core/Common.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <tuple>
@@ -48,6 +49,17 @@ namespace mallocMC
         class Noop
         {
         public:
+            /**
+             * @brief Compile-time properties consumed by creation policies.
+             *
+             * Noop does not align anything, so the smallest possible alignment (1 byte) is the correct minimal chunk
+             * size for hierarchy levels that take the alignment into account. It must be a power of two.
+             */
+            struct Properties
+            {
+                static constexpr std::size_t dataAlignment = 1;
+            };
+
             static auto alignPool(void* memory, size_t memsize) -> std::tuple<void*, size_t>
             {
                 return std::make_tuple(memory, memsize);

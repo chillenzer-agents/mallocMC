@@ -49,6 +49,7 @@
 #include <functional>
 #include <limits>
 #include <numeric>
+#include <stdexcept>
 #include <type_traits>
 
 namespace mallocMC::CreationPolicies::FlatterScatterAlloc
@@ -409,6 +410,13 @@ namespace mallocMC::CreationPolicies
         template<typename TAcc>
         static void initHeap([[maybe_unused]] auto& dev, auto& queue, auto* heap, void* pool, size_t memsize)
         {
+            if(pool == nullptr && memsize != 0)
+            {
+                throw std::invalid_argument(
+                    "FlatterScatter policy cannot use nullptr for non-empty memory pools. "
+                    "Maybe you are combining it with ReservePoolPolicies::Noop (or another policy that returns a null "
+                    "pool). Use ReservePoolPolicies::AlpakaBuf with FlatterScatter instead.");
+            }
             using MyHeap = FlatterScatterAlloc::Heap<T_HeapConfig, T_HashConfig, T_AlignmentPolicy>;
             auto numBlocks = MyHeap::numBlocks(memsize);
             if(numBlocks == 0U)
