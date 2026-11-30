@@ -100,21 +100,25 @@ namespace mallocMC
 
     /** OldMalloc cannot free the interior pointers XMallocSIMD distributes
      *
-     * XMallocSIMD::create returns warp_res[warpid] + myoffset, an interior
-     * pointer into a coalesced chunk with an offset of at least 16 bytes.
-     * DeviceAllocator::free forwards exactly that pointer to
+     * On CUDA/HIP device code XMallocSIMD::create returns
+     * warp_res[warpid] + myoffset, an interior pointer into a coalesced chunk
+     * with an offset of at least 16 bytes. DeviceAllocator::free forwards
+     * exactly that pointer to
      * CreationPolicy::AlignmentAwarePolicy<Alignment>::destroy, and
-     * OldMalloc::destroy is an unconditional ::free(mem). OldMalloc cannot
-     * recover the chunk base, so every such free is invalid.
+     * OldMalloc::destroy is an unconditional ::free(mem), which cannot recover
+     * the chunk base. Host builds do not coalesce and return the base pointer,
+     * but the combination is rejected unconditionally because the same
+     * allocator type may be compiled for a GPU backend.
      */
     template<typename T_Config>
     class PolicyCheck2<CreationPolicies::OldMalloc, DistributionPolicies::XMallocSIMD<T_Config>>
     {
         static_assert(
             !std::is_same_v<T_Config, T_Config>,
-            "OldMalloc cannot map coalesced sub-pointers back to the chunk base: XMallocSIMD distributes interior "
-            "pointers, but OldMalloc::destroy unconditionally calls ::free on them. Use Scatter or FlatterScatter as "
-            "CreationPolicy with XMallocSIMD.");
+            "XMallocSIMD distributes interior sub-pointers on CUDA/HIP device code, and OldMalloc::destroy cannot "
+            "recover the chunk base from them. The combination is rejected unconditionally because the same allocator "
+            "type may be compiled for a GPU backend, where the free would be invalid. "
+            "Use Scatter or FlatterScatter as CreationPolicy with XMallocSIMD.");
     };
 
     /** GallatinCuda only supports Noop reserve pool and Noop distribution
@@ -149,8 +153,8 @@ namespace mallocMC
             "instead of the configured distribution policy.");
         static_assert(
             std::is_same_v<T_ReservePoolPolicy, ReservePoolPolicies::Noop>,
-            "GallatinCuda manages its own pool and only supports ReservePoolPolicies::Noop; select Noop instead of "
-            "the configured reserve pool policy.");
+            "GallatinCuda ignores the reserve pool and manages its own memory; a non-Noop pool would only waste "
+            "device memory. Select ReservePoolPolicies::Noop instead.");
 #endif
     };
 
