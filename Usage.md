@@ -44,10 +44,13 @@ Currently, there are the following policy classes available:
 The policies are not freely interchangeable within a column. `Scatter` and
 `FlatterScatter` allocate from a caller-provided pool, so they must be paired
 with a pool-providing reserve policy such as `AlpakaBuf<Acc>` (the only one
-shipped); `Noop` and `CudaSetLimits` are for creation policies that manage
-their own memory (`OldMalloc`, `GallatinCuda`). `AlignmentPolicies::Noop`
-performs no alignment at all — it neither aligns the pool nor pads requests —
-so it provides no alignment guarantee, whereas `Shrink<>` does both.
+shipped); using `Noop` there leaves the pool null and the allocator unusable.
+`Noop` is the reserve policy for creation policies that manage their own
+memory (`OldMalloc`, `GallatinCuda`), while `CudaSetLimits` is only for
+`OldMalloc` on CUDA — `GallatinCuda` already manages the CUDA malloc-heap limit
+itself. `AlignmentPolicies::Noop` performs no alignment at all — it neither
+aligns the pool nor pads requests — so it provides no alignment guarantee,
+whereas `Shrink<>` does both.
 
 The user has to choose one of each policy that will form a useful allocator
 (see [here](Usage.md#step-2c-combine-policies)). The policies live in the
