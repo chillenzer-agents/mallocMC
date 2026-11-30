@@ -175,7 +175,7 @@ namespace mallocMC
 #endif
     };
 
-    /** GPU-only rejections: OldMalloc × XMallocSIMD and BadAllocException
+    /** OldMalloc cannot free the interior pointers XMallocSIMD distributes on GPUs
      *
      * On CUDA/HIP device code XMallocSIMD::create returns warp_res[warpid] +
      * myoffset, an interior pointer into a coalesced chunk with an offset of at
@@ -184,12 +184,6 @@ namespace mallocMC
      * OldMalloc::destroy is an unconditional ::free(mem), which cannot recover
      * the chunk base. CPU accelerators do not coalesce and return the base
      * pointer, so this rejection is restricted to GPU accelerator tags.
-     *
-     * BadAllocException::handleOOM compiles to assert(false) under
-     * ALPAKA_LANG_CUDA or ALPAKA_COMP_HIP and then returns nullptr. With NDEBUG
-     * this silently degrades to ReturnNull without a diagnostic. It remains
-     * valid for CPU accelerators even when the translation unit is compiled
-     * with CUDA/HIP.
      */
     template<
         typename T_CreationPolicy,
@@ -210,10 +204,6 @@ namespace mallocMC
               && detail::IsXMallocSIMD<T_DistributionPolicy>::value),
             "XMallocSIMD distributes interior sub-pointers on GPU device code, and OldMalloc::destroy cannot recover "
             "the chunk base from them. Use Scatter as CreationPolicy with XMallocSIMD on GPU backends.");
-        static_assert(
-            !std::is_same_v<T_OOMPolicy, OOMPolicies::BadAllocException>,
-            "BadAllocException cannot throw on CUDA/HIP: handleOOM degrades to assert(false) under NDEBUG and then "
-            "returns null without a diagnostic. Use OOMPolicies::ReturnNull on this backend.");
     };
 
     template<
@@ -235,10 +225,26 @@ namespace mallocMC
               && detail::IsXMallocSIMD<T_DistributionPolicy>::value),
             "XMallocSIMD distributes interior sub-pointers on GPU device code, and OldMalloc::destroy cannot recover "
             "the chunk base from them. Use Scatter as CreationPolicy with XMallocSIMD on GPU backends.");
+    };
+
+    /** BadAllocException cannot throw when the TU is compiled for CUDA/HIP
+     *
+     * handleOOM is selected by the compiler macros ALPAKA_LANG_CUDA (from
+     * __CUDACC__/__CUDA__) and ALPAKA_COMP_HIP (from __HIP__). nvcc and hipcc
+     * define those for the whole translation unit, including the host pass, so
+     * even an Allocator with a CPU accelerator tag gets assert(false) followed
+     * by return nullptr. This must therefore be a toolchain-wide rejection, not
+     * an accelerator-tag check.
+     */
+    template<typename T_CreationPolicy, typename T_DistributionPolicy, typename T_ReservePoolPolicy>
+    class PolicyCheck4<T_CreationPolicy, T_DistributionPolicy, OOMPolicies::BadAllocException, T_ReservePoolPolicy>
+    {
+#if ALPAKA_LANG_CUDA || ALPAKA_COMP_HIP
         static_assert(
-            !std::is_same_v<T_OOMPolicy, OOMPolicies::BadAllocException>,
+            !std::is_same_v<T_CreationPolicy, T_CreationPolicy>,
             "BadAllocException cannot throw on CUDA/HIP: handleOOM degrades to assert(false) under NDEBUG and then "
             "returns null without a diagnostic. Use OOMPolicies::ReturnNull on this backend.");
+#endif
     };
 
 } // namespace mallocMC
