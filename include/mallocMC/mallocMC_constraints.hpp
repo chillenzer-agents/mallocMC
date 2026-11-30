@@ -136,6 +136,13 @@ namespace mallocMC
         T_DistributionPolicy,
         T_ReservePoolPolicy>
     {
+        // Mirror the availability gate of GallatinCudaImpl::initHeap
+        // (creationPolicies/GallatinCuda.hpp:133-136), which accepts only
+        // alpaka::TagGpuCudaRt. On non-CUDA builds that assert must remain the
+        // one that fires, so do not mask it with a B3 diagnostic. PolicyCheck3
+        // has no accelerator type, so ALPAKA_ACC_GPU_CUDA_ENABLED is the
+        // preprocessor proxy for the CUDA accelerator being selected.
+#ifdef ALPAKA_ACC_GPU_CUDA_ENABLED
         static_assert(
             std::is_same_v<T_DistributionPolicy, DistributionPolicies::Noop>,
             "GallatinCuda does its own distribution and only supports DistributionPolicies::Noop; select Noop "
@@ -144,6 +151,7 @@ namespace mallocMC
             std::is_same_v<T_ReservePoolPolicy, ReservePoolPolicies::Noop>,
             "GallatinCuda manages its own pool and only supports ReservePoolPolicies::Noop; select Noop instead of "
             "the configured reserve pool policy.");
+#endif
     };
 
     /** BadAllocException cannot throw on CUDA/HIP
