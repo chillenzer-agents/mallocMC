@@ -50,14 +50,14 @@ def compile_cell(cell: str, args: argparse.Namespace) -> tuple[int, str, float]:
 
 
 def run_self_check(args: argparse.Namespace) -> bool:
-    fixture = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "wrong-cuda-set-limits.cpp")
-    obj = os.path.join(args.objects, "self-check-wrong-cuda-set-limits.o")
+    fixture = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "CudaSetLimits-typo.cpp")
+    obj = os.path.join(args.objects, "self-check-CudaSetLimits-typo.o")
     returncode, output, _ = compile_source(fixture, obj, args)
     if returncode == 0:
         print("SELF-CHECK FAIL: the mistyped-policy fixture compiled")
         return False
     normalized = normalize_output(output)
-    if "'CudaSetLimitz'" not in normalized:
+    if "'CudaSetLimitsExtra'" not in normalized:
         print(f"SELF-CHECK FAIL: fixture did not reach the mistyped token: {first_error(output)}")
         return False
     if diagnostic_matches(output, ["cuda-set-limits-absent"]):

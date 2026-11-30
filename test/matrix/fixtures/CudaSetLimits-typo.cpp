@@ -1,6 +1,7 @@
 // Deliberately misspelled policy token, used by verify.py's self-check.
 // The cuda-set-limits-absent matcher must NOT accept this diagnostic, even
-// though the source path contains "cuda-set-limits".
+// though both the source path and the diagnostic line contain "CudaSetLimits"
+// as a prefix of the mistyped token "CudaSetLimitsExtra".
 #include <alpaka/alpaka.hpp>
 
 #include <mallocMC/alignmentPolicies/Shrink.hpp>
@@ -23,6 +24,6 @@ namespace
         mallocMC::CreationPolicies::FlatterScatter<>,
         mallocMC::DistributionPolicies::Noop,
         mallocMC::OOMPolicies::ReturnNull,
-        mallocMC::ReservePoolPolicies::CudaSetLimitz, // typo on purpose
+        mallocMC::ReservePoolPolicies::CudaSetLimitsExtra, // typo on purpose
         mallocMC::AlignmentPolicies::Shrink<>>;
 } // namespace

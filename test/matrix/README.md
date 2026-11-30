@@ -33,7 +33,7 @@ when `CI` or `GITHUB_ACTIONS` is set, and the `policyMatrix` target never passes
 Diagnostics are matched after stripping the `path:line:col:` prefix and
 normalising quotes, with anchored identifiers. The source path often contains a
 policy name (`CudaSetLimits.hpp`), so matching the raw output would be a
-false-positive trap. A fixture with a deliberately mistyped `CudaSetLimitz`
+false-positive trap. A fixture with a deliberately mistyped `CudaSetLimitsExtra`
 token checks this on every run.
 
 Gallatin coverage is 16 of 24 `GallatinCuda` cells: the 8
